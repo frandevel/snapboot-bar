@@ -1,8 +1,8 @@
-# Changelog
+# Registro de cambios
 
-## [Unreleased]
+## Sin publicar
 
-### Added
+### Añadido
 
-- Open Snapboot's graphical menu from the Omarchy bar without installing the bundled widget.
-- Get a desktop notification if Snapboot is missing from both PATH and ~/.local/bin.
+- Un clic en el icono de la barra de Omarchy abre el menú gráfico de Snapboot.
+- Si no se encuentra Snapboot, aparece un aviso en el escritorio.
