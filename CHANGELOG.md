@@ -1,8 +1,8 @@
-# Registro de cambios
+# Changelog
 
-## Sin publicar
+## Unreleased
 
-### Añadido
+### Added
 
-- Un clic en el icono de la barra de Omarchy abre el menú gráfico de Snapboot.
-- Si no se encuentra Snapboot, aparece un aviso en el escritorio.
+- Clicking the icon on the Omarchy bar opens the graphical Snapboot menu.
+- If Snapboot is not found, a desktop notification appears.
