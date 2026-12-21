@@ -5,7 +5,7 @@
 <h1 align="center">Snapboot Bar</h1>
 
 <p align="center">
-  Capture, preview and restore your window layout from the Omarchy bar with one click.
+  Capture your window layout and apply it again from the Omarchy bar with one click.
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 ## Features
 
 - **One click on the bar** opens the [Snapboot](https://github.com/frandevel/snapboot)
-  menu: capture your current window layout, preview a restore or apply it.
+  menu: **Capture current screen**, **Dry run (open nothing)** or **Apply now**.
 - **No terminal needed.** The menu uses Omarchy's picker and desktop
   notifications.
 - **Nothing runs in the background.** The widget runs the menu only when you
@@ -39,12 +39,12 @@
   </tr>
   <tr>
     <td><img src="docs/images/bar-button.png" alt="The Snapboot icon on the right of the Omarchy bar"></td>
-    <td><img src="docs/images/menu.png" alt="The Snapboot menu open with its capture, preview and apply options"></td>
+    <td><img src="docs/images/menu.png" alt="The Snapboot menu open with its nine options, from Open the configurator to View log"></td>
   </tr>
 </table>
 
 <p align="center">
-  <img src="docs/images/flow.png" alt="From the bar icon to the menu and a restored layout" width="820">
+  <img src="docs/images/flow.png" alt="From the bar icon to the menu and the layout applied" width="820">
 </p>
 
 ## Requirements
@@ -85,8 +85,20 @@ before you enable the widget.
 
 ## Usage
 
-Left-click the Snapboot icon on the right of the bar. The menu opens, and from
-there you can capture the current layout, preview a restore or apply it.
+Left-click the Snapboot icon on the right of the bar. The Snapboot menu opens
+with these options:
+
+| Option | What it does |
+| --- | --- |
+| Open the configurator | Opens the Snapboot configurator, if it is installed. |
+| Start at login: yes / no | Turns starting Snapboot at login on or off. |
+| Capture current screen | Replaces the configuration with what is on screen now, after you confirm. A backup is kept. |
+| Dry run (open nothing) | Tells you in a notification how many apps would start and windows would be placed, without opening anything. Details go to the log. |
+| Apply now | Applies the saved layout now. |
+| Add active window | Adds the focused window to the configuration. |
+| Remove app | Removes an entry from the configuration. |
+| Edit configuration | Opens the configuration file in your editor. |
+| View log | Opens the Snapboot log. |
 
 The widget runs `snapboot menu --gui` on demand and has no background service.
 
