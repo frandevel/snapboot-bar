@@ -1,45 +1,96 @@
-# Snapboot Bar
+<p align="center">
+  <img src="preview.png" alt="Snapboot Bar: the Snapboot icon on the Omarchy bar" width="820">
+</p>
 
-Open the [Snapboot](https://github.com/frandevel/snapboot) menu with a left
-click on the Omarchy bar. Capture your current window layout, preview a restore
-or apply it. Clicking the icon only opens the menu.
+<h1 align="center">Snapboot Bar</h1>
+
+<p align="center">
+  Capture, preview and restore your window layout from the Omarchy bar with one click.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Omarchy-4.6.1-1f6feb" alt="Omarchy 4.6.1">
+  <img src="https://img.shields.io/badge/version-0.1.0-8250df" alt="Version 0.1.0">
+</p>
+
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#uninstall">Uninstall</a> ·
+  <a href="#faq-and-troubleshooting">FAQ</a>
+</p>
+
+## Features
+
+- **One click on the bar** opens the [Snapboot](https://github.com/frandevel/snapboot)
+  menu: capture your current window layout, preview a restore or apply it.
+- **No terminal needed.** The menu uses Omarchy's picker and desktop
+  notifications.
+- **Nothing runs in the background.** The widget runs the menu only when you
+  click, and clicking only opens the menu.
+- **Tells you when Snapboot is missing** with a desktop notification.
+
+<table>
+  <tr>
+    <th>The icon on the bar</th>
+    <th>The Snapboot menu</th>
+  </tr>
+  <tr>
+    <td><img src="docs/images/bar-button.png" alt="The Snapboot icon on the right of the Omarchy bar"></td>
+    <td><img src="docs/images/menu.png" alt="The Snapboot menu open with its capture, preview and apply options"></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/flow.png" alt="From the bar icon to the menu and a restored layout" width="820">
+</p>
 
 ## Requirements
 
 - Omarchy Shell on Hyprland (target version 4.6.1), with Bash and Git.
-- Snapboot with `menu --gui` support, installed separately with its backends
-  and dependencies. Follow the [Snapboot installation guide](https://github.com/frandevel/snapboot#quick-start).
+- [Snapboot](https://github.com/frandevel/snapboot) with `menu --gui` support,
+  installed separately with its backends and dependencies. Follow the
+  [Snapboot installation guide](https://github.com/frandevel/snapboot#quick-start).
   The widget looks for an executable named `snapboot` in the shell's `PATH`
   first, then in `~/.local/bin`.
-- `omarchy-menu-select` or `walker` for the picker and `notify-send` (libnotify)
-  for notifications, including a warning if Snapboot is missing.
+- `omarchy-menu-select` or `walker` for the picker, and `notify-send`
+  (libnotify) for notifications, including the warning when Snapboot is
+  missing.
 
 ## Install
 
-Already used `snapboot install --bar`? Disable the bundled widget first with
-`omarchy plugin disable snapboot.menu`. Alternatively, `snapboot uninstall --bar`
-removes that old integration. Keep only one widget enabled to avoid duplicate
-icons. Skip both steps on a fresh install.
-
-Run the following in a terminal. Omarchy plugins run with your user permissions.
-Review the downloaded files before enabling the widget.
+Install it from the Omarchy plugin marketplace, or run this in a terminal:
 
 ```bash
-omarchy plugin add https://github.com/frandevel/snapboot-bar.git
+omarchy plugin add https://github.com/frandevel/snapboot-bar.git --enable
 ```
+
+Omarchy asks you to confirm and, in a terminal, which bar section to use
+(right by default). If you added it without `--enable`, enable it later:
 
 ```bash
-omarchy plugin enable io.github.frandevel.snapboot-bar
+omarchy plugin enable io.github.frandevel.snapboot-bar --section right
 ```
 
-## Use
+Omarchy plugins run with your user permissions. Review the downloaded files
+before you enable the widget.
 
-Left-click the Snapboot icon on the right of the bar. If the menu does not
-appear, try `snapboot menu --gui` in a terminal or run
-`~/.local/bin/snapboot menu --gui` for a local installation. The widget runs
-that command on demand and has no background service.
+> [!IMPORTANT]
+> Already used `snapboot install --bar`? Keep only one widget enabled to avoid
+> duplicate icons. Disable the bundled one first with
+> `omarchy plugin disable snapboot.menu`, or remove that old integration with
+> `snapboot uninstall --bar`. Skip this on a fresh install.
 
-## Remove
+## Usage
+
+Left-click the Snapboot icon on the right of the bar. The menu opens, and from
+there you can capture the current layout, preview a restore or apply it.
+
+The widget runs `snapboot menu --gui` on demand and has no background service.
+
+## Uninstall
 
 ```bash
 omarchy plugin disable io.github.frandevel.snapboot-bar
@@ -47,9 +98,53 @@ omarchy plugin remove io.github.frandevel.snapboot-bar
 ```
 
 This removes only Snapboot Bar. Snapboot, its saved layout and your login
-settings remain in place. If you disabled the bundled icon and want it back,
-run `omarchy plugin enable snapboot.menu`. If you removed it, use
+settings stay in place.
+
+If you disabled the bundled icon and want it back, run
+`omarchy plugin enable snapboot.menu`. If you removed it, use
 `snapboot install --bar` instead.
+
+## FAQ and troubleshooting
+
+<details>
+<summary><b>I click the icon and the menu does not appear</b></summary>
+
+Run the same command in a terminal to see its output:
+
+```bash
+snapboot menu --gui
+```
+
+For a local installation, use `~/.local/bin/snapboot menu --gui`. If that
+fails too, check the
+[Snapboot installation guide](https://github.com/frandevel/snapboot#quick-start).
+
+</details>
+
+<details>
+<summary><b>A notification says «Snapboot not found»</b></summary>
+
+The widget found no executable `snapboot` in the shell's `PATH` or in
+`~/.local/bin`. Install Snapboot in one of those places, then click the icon
+again.
+
+</details>
+
+<details>
+<summary><b>I see two Snapboot icons</b></summary>
+
+The bundled widget from `snapboot install --bar` is still enabled. Run
+`omarchy plugin disable snapboot.menu`, or `snapboot uninstall --bar`.
+
+</details>
+
+## Tests
+
+Check the plugin folder against the Omarchy manifest schema:
+
+```bash
+omarchy plugin validate .
+```
 
 ## License
 
