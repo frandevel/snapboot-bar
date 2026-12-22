@@ -11,7 +11,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Omarchy-4.6.1-1f6feb" alt="Omarchy 4.6.1">
-  <img src="https://img.shields.io/badge/version-0.1.0-8250df" alt="Version 0.1.0">
+  <img src="https://img.shields.io/badge/version-0.2.1-8250df" alt="Version 0.2.1">
 </p>
 
 <p align="center">
@@ -46,6 +46,12 @@
 <p align="center">
   <img src="docs/images/flow.png" alt="From the bar icon to the menu and the layout applied" width="820">
 </p>
+
+## Versions
+
+Starting with 0.2.1, Snapboot Bar follows [Snapboot](https://github.com/frandevel/snapboot)’s
+version numbering. The two projects are installed separately. Updating the
+widget alone does not update the application.
 
 ## Requirements
 

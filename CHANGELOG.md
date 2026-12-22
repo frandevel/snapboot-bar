@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.1] - 2026-12-22
+
+Snapboot Bar now follows Snapboot’s version numbering. The widget is unchanged. Install Snapboot separately to get the export fix.
+
 ## [0.1.0] - 2026-12-21
 
 ### Added
