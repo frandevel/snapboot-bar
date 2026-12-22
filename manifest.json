@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.frandevel.snapboot-bar",
   "name": "Snapboot Bar",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "author": "frandevel",
   "description": "Open the Snapboot menu from the bar to capture, preview or restore a workspace layout.",
   "kinds": ["bar-widget"],
