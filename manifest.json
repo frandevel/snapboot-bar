@@ -1,14 +1,18 @@
 {
   "schemaVersion": 1,
   "id": "io.github.frandevel.snapboot-bar",
-  "name": "Snapboot Bar",
+  "name": "Snapboot",
   "version": "0.3.0",
   "author": "frandevel",
   "description": "Open the Snapboot menu from the bar to capture, preview or restore a workspace layout.",
-  "kinds": ["bar-widget"],
-  "entryPoints": { "barWidget": "Widget.qml" },
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Widget.qml"
+  },
   "barWidget": {
-    "displayName": "Snapboot Bar",
+    "displayName": "Snapboot",
     "description": "Open the graphical Snapboot menu",
     "category": "System",
     "allowMultiple": false,

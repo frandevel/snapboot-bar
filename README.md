@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="preview.png" alt="Snapboot Bar: the Snapboot icon on the Omarchy bar" width="820">
+  <img src="preview.png" alt="Snapboot: the Snapboot icon on the Omarchy bar" width="820">
 </p>
 
-<h1 align="center">Snapboot Bar</h1>
+<h1 align="center">Snapboot</h1>
 
 <p align="center">
   Capture your window layout and apply it again from the Omarchy bar with one click.
@@ -30,18 +30,11 @@
   notifications.
 - **Nothing runs in the background.** The widget runs the menu only when you
   click, and clicking only opens the menu.
-- **Tells you when Snapboot is missing** with a desktop notification.
+- **Self-contained.** The app, visual configurator, icons and Hyprland backend ship with this plugin.
 
-<table>
-  <tr>
-    <th>The icon on the bar</th>
-    <th>The Snapboot menu</th>
-  </tr>
-  <tr>
-    <td><img src="docs/images/bar-button.png" alt="The Snapboot icon on the right of the Omarchy bar"></td>
-    <td><img src="docs/images/menu.png" alt="The Snapboot menu open with its nine options, from Open the configurator to View log"></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/images/menu.png" alt="The Snapboot menu with nine options, from Open the configurator to View log" width="820">
+</p>
 
 <p align="center">
   <img src="docs/images/flow.png" alt="From the bar icon to the menu and the layout applied" width="820">
@@ -49,25 +42,32 @@
 
 ## Versions
 
-Starting with 0.2.1, Snapboot Bar follows [Snapboot](https://github.com/frandevel/snapboot)’s
-version numbering. The two projects are installed separately. Updating the
-widget alone does not update the application.
+The app and widget share [one project](https://github.com/frandevel/snapboot)
+and version. Edit [the widget source](https://github.com/frandevel/snapboot/tree/main/snapboot-bar)
+there. The `snapboot-bar` repository is a distribution copy because Omarchy
+needs the manifest at the repository root. Plugin updates include the app
+and configurator. Any standalone copy stays separate.
 
 ## Requirements
 
-- Omarchy Shell on Hyprland (target version 4.6.1), with Bash and Git.
-- [Snapboot](https://github.com/frandevel/snapboot) with `menu --gui` support,
-  installed separately with its backends and dependencies. Follow the
-  [Snapboot installation guide](https://github.com/frandevel/snapboot#quick-start).
-  The widget looks for an executable named `snapboot` in the shell's `PATH`
-  first, then in `~/.local/bin`.
-- `omarchy-menu-select` or `walker` for the picker, and `notify-send`
-  (libnotify) for notifications, including the warning when Snapboot is
-  missing.
+Standard Omarchy 4.6.1 on Hyprland includes the runtime dependencies.
+The plugin uses Bash, jq, hyprctl, flock, setsid, the Omarchy menu and
+notify-send. The configurator needs Python 3, PyGObject, Pycairo, GTK 4
+and libadwaita. On Arch, [system-config-printer](https://archlinux.org/packages/extra/x86_64/system-config-printer/)
+pulls in Pycairo, PyGObject and libnotify, and
+[Papers](https://archlinux.org/packages/extra/x86_64/papers/) pulls in GTK 4
+and libadwaita. Minimal or customized installations may lack these libraries.
+The plugin does not install system packages or fetch code at runtime.
 
 ## Install
 
-Install it from the Omarchy plugin marketplace, or run this in a terminal:
+Search for **Snapboot** in the Omarchy plugin catalog and install and enable
+it. That's all. Omarchy may ask for confirmation or a bar position.
+There is no extra setup script, sudo or PATH change. The plugin runs its
+own copy even if an older Snapboot is on your PATH. It does not register
+a global terminal command or a separate desktop launcher.
+
+Alternatively, from a terminal:
 
 ```bash
 omarchy plugin add https://github.com/frandevel/snapboot-bar.git --enable
@@ -84,8 +84,8 @@ Omarchy plugins run with your user permissions. Review the downloaded files
 before you enable the widget.
 
 > [!IMPORTANT]
-> Already used `snapboot install --bar`? Keep only one widget enabled to avoid
-> duplicate icons. Disable the bundled one first with
+> If both widgets are on the bar, the local icon takes precedence. To switch
+> to the catalog widget, disable the local one with
 > `omarchy plugin disable snapboot.menu`, or remove that old integration with
 > `snapboot uninstall --bar`. Skip this on a fresh install.
 
@@ -96,7 +96,7 @@ with these options:
 
 | Option | What it does |
 | --- | --- |
-| Open the configurator | Opens the Snapboot configurator, if it is installed. |
+| Open the configurator | Opens the included Snapboot configurator. |
 | Start at login: yes / no | Turns starting Snapboot at login on or off. |
 | Capture current screen | Replaces the configuration with what is on screen now, after you confirm. A backup is kept. |
 | Dry run (open nothing) | Tells you in a notification how many apps would start and windows would be placed, without opening anything. Details go to the log. |
@@ -106,19 +106,33 @@ with these options:
 | Edit configuration | Opens the configuration file in your editor. |
 | View log | Opens the Snapboot log. |
 
-The widget runs `snapboot menu --gui` on demand and has no background service.
+The widget runs its own `bin/snapboot menu --gui` on demand. It uses your
+existing Snapboot layout (`~/.config/snapboot/snapboot.conf` by default).
+Opening the menu creates a starter file only if none exists. The bar switch
+is read-only in this configurator because Omarchy manages the icon.
+
+**Start at login** stays off on a fresh install. Turning it on adds a managed
+block to Hyprland's `autostart.lua` with the full plugin executable path.
+Existing login entries are not migrated. If you want to switch an existing
+Snapboot login entry to the bundled app, turn it off and back on from the
+plugin menu.
 
 ## Uninstall
+
+If you enabled **Start at login** through this plugin, turn it off before
+removing the plugin. Omarchy removes the plugin directory without running
+a Snapboot cleanup hook. Disabling the bar button alone does not stop login
+startup.
 
 ```bash
 omarchy plugin disable io.github.frandevel.snapboot-bar
 omarchy plugin remove io.github.frandevel.snapboot-bar
 ```
 
-This removes only Snapboot Bar. Snapboot, its saved layout and your login
-settings stay in place.
+Removal deletes the bundled app and widget. Your saved layout and any
+standalone installation stay in place.
 
-If you disabled the bundled icon and want it back, run
+If you disabled the local icon and want it back, run
 `omarchy plugin enable snapboot.menu`. If you removed it, use
 `snapboot install --bar` instead.
 
@@ -130,28 +144,19 @@ If you disabled the bundled icon and want it back, run
 Run the same command in a terminal to see its output:
 
 ```bash
-snapboot menu --gui
+"$HOME/.config/omarchy/plugins/io.github.frandevel.snapboot-bar/bin/snapboot" menu --gui
 ```
 
-For a local installation, use `~/.local/bin/snapboot menu --gui`. If that
-fails too, check the
-[Snapboot installation guide](https://github.com/frandevel/snapboot#quick-start).
+Check that the plugin directory allows execution and both files in `bin/`
+are executable. Standard Git installs preserve these permissions. A manually
+extracted archive or a filesystem mounted with `noexec` may prevent startup.
 
 </details>
 
 <details>
-<summary><b>A notification says «Snapboot not found»</b></summary>
+<summary><b>I have both widgets installed</b></summary>
 
-The widget found no executable `snapboot` in the shell's `PATH` or in
-`~/.local/bin`. Install Snapboot in one of those places, then click the icon
-again.
-
-</details>
-
-<details>
-<summary><b>I see two Snapboot icons</b></summary>
-
-The bundled widget from `snapboot install --bar` is still enabled. Run
+The local widget takes precedence on Omarchy 4.6.1. To use the catalog widget, run
 `omarchy plugin disable snapboot.menu`, or `snapboot uninstall --bar`.
 
 </details>
@@ -166,5 +171,5 @@ omarchy plugin validate .
 
 ## License
 
-Adapted from [Snapboot's original bar widget](https://github.com/frandevel/snapboot/tree/main/omarchy-plugin).
+Part of [Snapboot](https://github.com/frandevel/snapboot).
 Copyright © 2026 Snapboot contributors. Distributed under the [MIT License](LICENSE).

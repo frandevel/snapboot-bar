@@ -1,0 +1,1664 @@
+#!/usr/bin/env bash
+# Snapboot: open your apps at login and put each one on its monitor, desktop and
+# size. A declarative startup layout; the compositor-specific part lives in
+# backends/ (today: Hyprland / Omarchy). Needs bash and jq (+ hyprctl for the
+# Hyprland backend); the menu uses gum. MIT licence.
+set -u
+export LC_NUMERIC=C
+
+VERSION=0.3.0
+XCONF=${XDG_CONFIG_HOME:-$HOME/.config}
+XSTATE=${XDG_STATE_HOME:-$HOME/.local/state}
+CONF=${SNAPBOOT_CONFIG:-$XCONF/snapboot/snapboot.conf}
+STATE_DIR=${SNAPBOOT_STATE_DIR:-$XSTATE/snapboot}
+LOG=$STATE_DIR/snapboot.log
+PROC=${SNAPBOOT_PROC:-/proc}
+UI_CLASS=io.github.frandevel.snapboot   # the configurator's window (application id)
+APP_DIRS=${SNAPBOOT_APP_DIRS:-$HOME/.local/share/applications:/usr/share/applications:/usr/local/share/applications}
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+SELF_DIR=$(dirname "$SELF")
+# Only the packaged catalog layout has the plugin manifest beside bin/.
+BUNDLED=0
+if [[ -f $SELF_DIR/../manifest.json ]] && grep -qF '"io.github.frandevel.snapboot-bar"' "$SELF_DIR/../manifest.json"; then
+  BUNDLED=1
+fi
+
+# ---------------------------------------------------------------- messages ---
+# Screen texts: English is the key, Spanish the translation. Logs stay in English.
+case ${SNAPBOOT_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}} in es*) L=es ;; *) L=en ;; esac
+declare -A CLASS_COUNT=()
+declare -A ES=(
+  ["error: %s\n"]="error: %s\n"
+  ["No configuration at %s. Run: snapboot capture   (or: snapboot init)"]="No hay configuración en %s. Ejecuta: snapboot capture   (o: snapboot init)"
+  ["Saved %d app(s) to %s\n"]="Guardadas %d aplicaciones en %s\n"
+  ["Previous configuration kept in %s\n"]="La configuración anterior se guarda en %s\n"
+  ["Browser windows: %d with the URL of their active tab, %d without (their tab could not be matched for sure).\n"]="Ventanas de navegador: %d con la URL de su pestaña activa, %d sin ella (no se pudo emparejar su pestaña con seguridad).\n"
+  ["%s reopens its last session when it starts (\"Continue where you left off\", profile %s): its windows may open twice. Turn that off in the browser, or remove url from these entries."]="%s vuelve a abrir su última sesión al arrancar («Continuar donde lo dejaste», perfil %s): sus ventanas pueden abrirse dos veces. Desactívalo en el navegador o quita url de estas entradas."
+  ["opens without a page: add the URL it should open (url = ...)"]="se abre sin página: añade la URL que debe abrir (url = ...)"
+  ["Edit the file to fix the commands marked TODO."]="Edita el fichero para corregir las órdenes marcadas con TODO."
+  ["Created %s\n"]="Creado %s\n"
+  ["%s already exists\n"]="%s ya existe\n"
+  ["Added %s to %s\n"]="Añadida %s a %s\n"
+  ["Removed %s\n"]="Quitada %s\n"
+  ["No such entry: %s"]="No existe la entrada: %s"
+  ["Imported %d app(s) into %s\n"]="Importadas %d aplicaciones en %s\n"
+  ["Installed: autostart line added to %s\n"]="Instalado: línea de autoarranque añadida a %s\n"
+  ["Already installed in %s\n"]="Ya estaba instalado en %s\n"
+  ["Uninstalled: autostart line removed from %s\n"]="Desinstalado: línea de autoarranque quitada de %s\n"
+  ["Nothing to uninstall in %s\n"]="No hay nada que desinstalar en %s\n"
+  ["Warning: %s also starts escritorios-restaurar; remove that line or apps will open twice.\n"]="Aviso: %s también lanza escritorios-restaurar; quita esa línea o las apps se abrirán dos veces.\n"
+  ["Snapboot menu"]="Menú de Snapboot"
+  ["Show the list"]="Ver la lista"
+  ["Add the focused window"]="Añadir la ventana con el foco"
+  ["Remove an entry"]="Quitar una entrada"
+  ["Try one app"]="Probar una sola app"
+  ["Preview everything (dry run)"]="Simular todo (sin abrir nada)"
+  ["Quit"]="Salir"
+  ["Focus the window you want to add. Capturing in %d s…"]="Pon el foco en la ventana que quieres añadir. Capturando en %d s…"
+  ["Entry to remove"]="Entrada que quitar"
+  ["App to try"]="App que probar"
+  ["No entries yet."]="Todavía no hay entradas."
+  ["Press Enter to continue"]="Pulsa Intro para continuar"
+  ["gum is not installed (it ships with Omarchy)."]="gum no está instalado (viene con Omarchy)."
+  ["Hyprland is not running (no HYPRLAND_INSTANCE_SIGNATURE)."]="Hyprland no está en marcha (falta HYPRLAND_INSTANCE_SIGNATURE)."
+  ["No window has the focus."]="Ninguna ventana tiene el foco."
+  ["Another snapboot is already running."]="Ya hay otro snapboot en marcha."
+  ["Cannot resolve the monitor of workspace %s"]="No se puede saber el monitor del escritorio %s"
+  ["No supported bar found (needs the Omarchy shell or Waybar)."]="No hay una barra compatible (hace falta el shell de Omarchy o Waybar)."
+  ["Nothing to uninstall: no supported bar found.\n"]="Nada que desinstalar: no hay una barra compatible.\n"
+  ["Manage this icon in Omarchy plugins."]="Gestiona este icono en los plugins de Omarchy."
+  ["Bar icon installed in %s\n"]="Icono de barra instalado en %s\n"
+  ["Bar icon enabled.\n"]="Icono de barra activado.\n"
+  ["Could not enable it from here: run  omarchy-plugin-enable %s\n"]="No se ha podido activar desde aquí: ejecuta  omarchy-plugin-enable %s\n"
+  ["The Omarchy shell is not running: log in again, or run  omarchy-plugin-enable %s\n"]="El shell de Omarchy no está en marcha: vuelve a entrar en la sesión o ejecuta  omarchy-plugin-enable %s\n"
+  ["Bar icon removed from %s\n"]="Icono de barra quitado de %s\n"
+  ["Bar icon added to %s\n"]="Icono de barra añadido a %s\n"
+  ["Cannot edit %s: it does not exist or is not writable."]="No se puede editar %s: no existe o no se puede escribir."
+  ["%s has a layout I cannot edit safely; nothing was changed. Add a custom module that runs: %s menu --gui"]="%s tiene una estructura que no puedo editar con seguridad; no se ha cambiado nada. Añade un módulo propio que ejecute: %s menu --gui"
+  ["The path %s has characters the bar widget cannot hold."]="La ruta %s tiene caracteres que el icono de barra no admite."
+  ["No menu program found (needs omarchy-menu-select or walker)."]="No hay programa de menús (hace falta omarchy-menu-select o walker)."
+  ["No editor found. The file is %s"]="No hay editor. El fichero es %s"
+  ["Failed: %s"]="Ha fallado: %s"
+  ["Dry run: %d app(s) would start, %d window(s) placed. Nothing was opened. Details: View log."]="Ensayo: se abrirían %d app(s) y se colocarían %d ventana(s). No se ha abierto nada. Detalle: Ver registro."
+  ["Capture current screen"]="Capturar pantalla actual"
+  ["Dry run (open nothing)"]="Ensayo (sin abrir nada)"
+  ["Apply now"]="Aplicar ahora"
+  ["Add active window"]="Añadir ventana activa"
+  ["Remove app"]="Quitar app"
+  ["Edit configuration"]="Editar configuración"
+  ["Open the configurator"]="Abrir configurador"
+  ["Start at login: yes"]="Arrancar al iniciar sesión: sí"
+  ["Start at login: no"]="Arrancar al iniciar sesión: no"
+  ["Snapboot will start at login."]="Snapboot arrancará al iniciar sesión."
+  ["Snapboot will not start at login."]="Snapboot ya no arrancará al iniciar sesión."
+  ["yes"]="sí"
+  ["no"]="no"
+  ["Config: %s (%s)\n"]="Configuración: %s (%s)\n"
+  ["%d apps, %d enabled"]="%d apps, %d activas"
+  ["not created yet"]="aún no creada"
+  ["Start at login: %s\n"]="Arrancar al iniciar sesión: %s\n"
+  ["Bar icon: %s\n"]="Icono en la barra: %s\n"
+  ["Configurator: %s\n"]="Configurador: %s\n"
+  ["The configurator is not installed. It needs python-gobject, gtk4 and libadwaita."]="El configurador no está instalado. Necesita python-gobject, gtk4 y libadwaita."
+  ["View log"]="Ver registro"
+  ["Yes, replace it"]="Sí, reemplazar"
+  ["No"]="No"
+  ["Replace the configuration with what is on screen now? (a backup is kept)"]="¿Reemplazar la configuración con lo que hay en pantalla? (se guarda copia)"
+  ["Captured."]="Capturado."
+  ["Applied."]="Aplicado."
+  ["Added."]="Añadida."
+  ["Removed."]="Quitada."
+  ["The log is empty."]="El registro está vacío."
+  ["Already installed in %s\n"]="Ya está instalado en %s\n"
+  ["Merged into %s: %d updated, %d added, %d kept as they were\n"]="Mezclado en %s: %d actualizadas, %d añadidas, %d sin tocar\n"
+  ["Cannot create a temporary file."]="No se puede crear un fichero temporal."
+  ["Merge failed; the file was not changed."]="La mezcla ha fallado; el fichero no se ha cambiado."
+  ["snapboot-ui is not installed (it needs python-gobject, gtk4 and libadwaita)."]="snapboot-ui no está instalado (necesita python-gobject, gtk4 y libadwaita)."
+  ["Unknown command: %s"]="Orden desconocida: %s"
+  ["%d problem(s) in %s"]="%d problema(s) en %s"
+  ["Say where to save it: snapboot export FILE"]="Di dónde guardarla: snapboot export FICHERO"
+  ["That is your own configuration file; choose another name."]="Ese es tu propio fichero de configuración; elige otro nombre."
+  ["Cannot write %s"]="No se puede escribir %s"
+  ["Cannot read %s"]="No se puede leer %s"
+  ["Exported %d app(s) to %s\n"]="Exportadas %d aplicaciones a %s\n"
+  ["Monitors go by model and place, without serial numbers. Comments are left out.\n"]="Los monitores van por modelo y posición, sin número de serie. Los comentarios no se exportan.\n"
+  ["Kept the URL of: %s. Saved pages can be private: check them before you share the file.\n"]="Se mantiene la URL de: %s. Las páginas guardadas pueden ser privadas: revísalas antes de compartir el fichero.\n"
+  ["Left out the URL of: %s (saved pages can be private). Use --keep-urls to keep them.\n"]="Se ha quitado la URL de: %s (las páginas guardadas pueden ser privadas). Usa --keep-urls para mantenerlas.\n"
+  ["These commands hold a web address; check it is not private: %s\n"]="Estos comandos llevan una dirección web; comprueba que no sea privada: %s\n"
+  ["These commands were copied from a running process and may hold a token or a password: %s\n"]="Estos comandos se copiaron de un proceso en marcha y pueden llevar un token o una contraseña: %s\n"
+  ["Monitor \"%s\" is not connected: it is written as it is in your file; check it has no serial number.\n"]="El monitor «%s» no está conectado: se escribe tal como está en tu fichero; comprueba que no lleve el número de serie.\n"
+  ["--map needs N=MONITOR (or N=- to leave it unconnected)"]="--map necesita N=MONITOR (o N=- para dejarlo sin conectar)"
+  ["%s is not a valid Snapboot file; nothing was changed:"]="%s no es un fichero válido de Snapboot; no se ha cambiado nada:"
+  ["The file has no [monitor %s]"]="El fichero no tiene [monitor %s]"
+  ["No connected monitor matches \"%s\""]="Ningún monitor conectado coincide con «%s»"
+  ["Add them? [y/N] "]="¿Añadirlos? [s/N] "
+  ["Nothing was changed.\n"]="No se ha cambiado nada.\n"
+  ["Nothing was changed: read the commands above and run it again with --yes to add them."]="No se ha cambiado nada: lee los comandos de arriba y vuelve a ejecutarlo con --yes para añadirlos."
+  ["Entries whose program is not installed stay off until you install it.\n"]="Las entradas cuyo programa no está instalado quedan desactivadas hasta que lo instales.\n"
+  ["Nothing new to import; nothing was changed.\n"]="No hay nada nuevo que importar; no se ha cambiado nada.\n"
+  ["Import %s (added to your apps)\n"]="Importar %s (se añade a tus apps)\n"
+  ["Import %s (it replaces your apps)\n"]="Importar %s (sustituye a tus apps)\n"
+  ["Monitors:\n"]="Monitores:\n"
+  ["not connected here: kept as \"%s\"; its apps go to the fallback monitor"]="no está conectado aquí: se queda como «%s»; sus apps van al monitor de reserva"
+  ["(by place, check it; choose another with --map %s=MONITOR)"]="(por posición, revísalo; elige otro con --map %s=MONITOR)"
+  ["(same model, by place)"]="(mismo modelo, por posición)"
+  ["not connected here"]="no conectado aquí"
+  ["These commands will be added. Snapboot runs them at every login; nothing runs now:\n"]="Se añadirán estos comandos. Snapboot los ejecuta en cada inicio de sesión; ahora no se ejecuta nada:\n"
+  ["\"%s\" is not installed here: the entry is added turned off"]="«%s» no está instalado aquí: la entrada se añade desactivada"
+  ["No commands will be added (the entries only place windows).\n"]="No se añade ningún comando (las entradas solo colocan ventanas).\n"
+  ["Already in your configuration (skipped): %s\n"]="Ya estaban en tu configuración (se omiten): %s\n"
+  ["Renamed (the name was taken): %s\n"]="Renombradas (el nombre ya existía): %s\n"
+  ["Not imported (this computer keeps its own): %s\n"]="No se importa (este ordenador conserva el suyo): %s\n"
+)
+t() { local f=$1; shift; [[ $L == es && -n ${ES[$f]:-} ]] && f=${ES[$f]}; # shellcheck disable=SC2059
+  printf "$f" "$@"; }
+die() { printf 'snapboot: ' >&2; t 'error: %s\n' "$(t "$@")" >&2; exit 1; }
+
+log() { [[ ${DRY:-0} == 1 ]] && return 0; mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+  [[ -f $LOG && $(stat -c %s "$LOG" 2>/dev/null || echo 0) -gt 204800 ]] && mv -f "$LOG" "$LOG.1"
+  printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"; }
+say() { printf '%s\n' "$*"; log "$*"; }
+
+# --------------------------------------------------------------- backends ---
+# One file per compositor in backends/NAME.sh, loaded with "source". The core only
+# calls the wm_* functions (see docs/porting.md).
+# Which one: "backend = auto|NAME" in [settings] (or SNAPBOOT_BACKEND), auto = detect.
+backend_dirs() {
+  if (( BUNDLED )); then echo "$SELF_DIR/../backends"; return; fi
+  [[ -n ${SNAPBOOT_LIB:-} ]] && echo "$SNAPBOOT_LIB"
+  echo "$SELF_DIR/../backends"; echo "$SELF_DIR/../share/snapboot/backends"
+  echo "${XDG_DATA_HOME:-$HOME/.local/share}/snapboot/backends"
+  echo /usr/local/share/snapboot/backends; echo /usr/share/snapboot/backends
+}
+backend_file() {  # name → path of backends/NAME.sh
+  local d; [[ $1 =~ ^[a-z0-9_-]+$ ]] || return 1
+  while IFS= read -r d; do [[ -r $d/$1.sh ]] && { echo "$d/$1.sh"; return 0; }; done < <(backend_dirs)
+  return 1
+}
+backend_available() { local d f; while IFS= read -r d; do for f in "$d"/*.sh; do [[ -r $f ]] && basename "$f" .sh; done; done < <(backend_dirs) | sort -u | paste -sd, | sed 's/,/, /g'; }
+# The compositor of this session by the variables it sets: hyprland, sway, niri, kde or "".
+detect_compositor() {
+  if [[ -n ${SNAPBOOT_HYPRCTL:-} || -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then echo hyprland
+  elif [[ -n ${SWAYSOCK:-} ]]; then echo sway
+  elif [[ -n ${NIRI_SOCKET:-} ]]; then echo niri
+  elif [[ ${XDG_CURRENT_DESKTOP:-} == *KDE* || -n ${KDE_FULL_SESSION:-} ]]; then echo kde
+  elif [[ -n $(ls -1 "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr" 2>/dev/null | head -1) ]]; then echo hyprland   # ssh or a plain terminal
+  fi
+}
+BACKEND_LOADED=""
+# backend_load [nodetect]: choose and source the backend. On failure BACKEND_ERR holds the
+# message and the result is 1. nodetect = nothing detected falls back to hyprland (for
+# install / uninstall, which need no running session).
+backend_load() {
+  [[ -n $BACKEND_LOADED ]] && return 0
+  local want=${SNAPBOOT_BACKEND:-} f
+  if [[ -z $want && -r $CONF ]]; then
+    want=$(awk -F= '/^[ \t]*\[/{s=($0 ~ /^[ \t]*\[settings\]/); next} s && tolower($1) ~ /^[ \t]*backend[ \t]*$/ {v=$2; gsub(/^[ \t]+|[ \t\r]+$/, "", v); print v; exit}' "$CONF")
+  fi
+  want=${want:-auto}
+  if [[ $want == auto ]]; then
+    want=$(detect_compositor)
+    if [[ -z $want ]]; then
+      if [[ ${1:-} == nodetect ]]; then want=hyprland
+      else BACKEND_ERR=$(t "No supported compositor detected. Supported: %s. (Hyprland is not running: no HYPRLAND_INSTANCE_SIGNATURE.)" "$(backend_available)"); return 1; fi
+    fi
+  fi
+  if ! f=$(backend_file "$want"); then
+    case $want in
+      sway|niri|kde) BACKEND_ERR=$(t "%s is not supported yet (backends available: %s). See docs/porting.md." "$want" "$(backend_available)") ;;
+      *) BACKEND_ERR=$(t "Unknown backend \"%s\" (backends available: %s). Set backend = auto in [settings] to detect it." "$want" "$(backend_available)") ;;
+    esac
+    return 1
+  fi
+  # shellcheck disable=SC1090
+  source "$f"; BACKEND_LOADED=$want
+}
+# Load the backend and connect to the session; die when it cannot (wm_env) or just say no.
+wm_env_soft() { backend_load && wm_connect; }
+wm_env() {
+  backend_load || die "%s" "$BACKEND_ERR"
+  wm_connect || die "%s" "$WM_NOT_RUNNING"
+}
+monitors_json() { wm_monitors; }
+clients_json()  { wm_clients; }
+active_addr()   { wm_active; }
+
+# ---------------------------------------------------------- configuration ---
+# Config → JSON {settings:{}, apps:[{_name,_line,key:value…}]}. INI-like:
+#   [settings] / [app NAME], "key = value" lines, whole-line "#" comments.
+conf_json() {
+  local f=${1:-$CONF}
+  [[ -r $f ]] || return 1
+  awk '
+    function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "", s); return s }
+    function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    function flush() { if (have) { printf "%s%s}", (first ? "" : ","), cur; first = 0 } }
+    BEGIN { printf "["; first = 1; have = 0 }
+    /^[ \t]*(#|$)/ { next }
+    /^[ \t]*\[/ {
+      flush(); h = trim($0); sub(/^\[/, "", h); sub(/\]$/, "", h); h = trim(h)
+      sec = h; nm = ""; i = index(h, " ")
+      if (i > 0) { sec = substr(h, 1, i - 1); nm = trim(substr(h, i + 1)) }
+      cur = "{\"_sec\":\"" esc(sec) "\",\"_name\":\"" esc(nm) "\",\"_line\":" NR; have = 1; next }
+    {
+      i = index($0, "=")
+      if (i == 0 || !have) { cur = (have ? cur : "{\"_sec\":\"bad\",\"_name\":\"\",\"_line\":" NR) ",\"_bad\":\"" esc(trim($0)) "\""; have = 1; next }
+      k = tolower(trim(substr($0, 1, i - 1))); v = trim(substr($0, i + 1))
+      cur = cur ",\"" esc(k) "\":\"" esc(v) "\""
+    }
+    END { flush(); printf "]" }' "$f" \
+  | jq -c '{settings: (map(select(._sec=="settings"))|add // {}), apps: map(select(._sec=="app")), bad: map(select(._sec!="app" and ._sec!="settings"))}'
+}
+
+load_conf() {
+  [[ -r $CONF ]] || die "No configuration at %s. Run: snapboot capture   (or: snapboot init)" "$CONF"
+  CJ=$(conf_json) || die "No configuration at %s. Run: snapboot capture   (or: snapboot init)" "$CONF"
+}
+setting() { jq -r --arg k "$1" --arg d "$2" '.settings[$k] // $d' <<<"$CJ"; }
+
+# Problems with an entry, one per line (empty = fine).
+app_problems() {
+  jq -r '
+    (.mode // "tile") as $m | (.place // "yes") as $p |
+    ( if (.class // "") == "" and (.command // "") == "" then "needs a command or a class"
+      elif (.class // "") == "" and $p != "no" then "needs a class to find its window" else empty end),
+    ( if ($m|test("^(tile|float|fullscreen)$")|not) then "mode must be tile, float or fullscreen" else empty end),
+    ( if $p != "no" and ((.desktop // "")|test("^([1-9]|10)$")|not) then "desktop must be 1-10" else empty end),
+    ( if $p != "no" and (.monitor // "") == "" then "needs a monitor (description)" else empty end),
+    ( if (.geometry // "") != "" and ((.geometry|test("^ *[0-9.]+( +[0-9.]+){3} *$"))|not) then "geometry must be: x y width height (percent)" else empty end),
+    ( if (.geometry // "") != "" and $m != "float" then "geometry only applies to mode = float" else empty end),
+    ( if (.url // "") != "" and (.command // "") == "" then "url needs a command (the browser that opens it)" else empty end)' <<<"$1"
+}
+
+# With Hyprland running: monitor settings that match more than one connected monitor.
+check_monitors() {
+  wm_env_soft || return 0
+  local mons m a; mons=$(monitors_json); [[ $(jq 'length' <<<"$mons" 2>/dev/null) -gt 0 ]] || return 0
+  while IFS= read -r m; do
+    [[ -z $m ]] && continue
+    a=$(mon_ambiguity "$mons" "$m"); [[ -n $a ]] && printf '\n%s' "$a"
+  done < <(jq -r '[.apps[].monitor // empty] + [.settings.fallback // empty] | unique[]' <<<"$CJ")
+  return 0
+}
+
+class_name() { local c=$1; c=${c#^}; c=${c%$}; printf '%s' "${c//\\/}"; }   # ^google-chrome$ → google-chrome
+# Entries with url whose browser reopens its last session: a warning, not an error.
+check_browsers() {
+  local c rs
+  while IFS= read -r c; do
+    [[ -n $c ]] || continue
+    rs=$(browser_restores "$c"); [[ -n $rs ]] && printf 'warning: %s\n' "$(restore_warning "$c" "$rs")"
+  done < <(jq -r '[.apps[] | select((.url // "") != "" and (.enabled // "yes") != "no") | .class // empty] | unique[]' <<<"$CJ" | while IFS= read -r x; do class_name "$x"; echo; done)
+  local name cls cmd
+  while IFS=$'\t' read -r name cls cmd; do
+    bare_browser "$cls" "$cmd" "" && printf 'warning: [app %s]: %s\n' "$name" "$(no_page_note)"
+  done < <(jq -r '.apps[] | select((.url // "") == "" and (.enabled // "yes") != "no") | [._name, .class // "", .command // ""] | @tsv' <<<"$CJ")
+  return 0
+}
+# A browser window (Chromium family, by its class) with no url opens on no page, or on
+# whatever the browser restores. Web apps (--app=, omarchy-launch-webapp) carry their page.
+bare_browser() {  # class command url → status 0 when the entry needs a url
+  local web='(^|/|[[:space:]])omarchy-launch(-or-focus)?-webapp([[:space:]]|$)|--app='
+  [[ -z $3 && $(class_name "$1") =~ $BROWSER_RX && ! $2 =~ $web ]]
+}
+no_page_note() { t "opens without a page: add the URL it should open (url = ...)"; }
+
+validate_conf() {
+  local n=0 app name pr
+  while IFS= read -r app; do
+    name=$(jq -r '._name' <<<"$app")
+    [[ -z $name ]] && { echo "line $(jq -r '._line' <<<"$app"): [app] needs a name"; n=$((n+1)); continue; }
+    while IFS= read -r pr; do [[ -n $pr ]] && { echo "[app $name]: $pr"; n=$((n+1)); }; done < <(app_problems "$app")
+  done < <(jq -c '.apps[]' <<<"$CJ")
+  jq -r '.bad[] | "line \(._line): not understood: \(._bad // ._sec)"' <<<"$CJ" | while IFS= read -r l; do echo "$l"; done
+  return "$n"
+}
+
+# ------------------------------------------------------ monitors & places ---
+mon_by_id()  { jq -c --argjson i "$2" 'map(select(.id==$i))|first // empty' <<<"$1"; }
+# A monitor is named by its description. An exact description (or port name) wins;
+# otherwise part of the description matches, ignoring case ("Example Monitor 27"). Several
+# monitors can match a partial name: the first is used and mon_candidates lists them all.
+mon_candidates() {  # monitors_json want → one name per line (the matches)
+  jq -r --arg d "$2" 'if $d == "" then empty else
+    ( map(select(.description==$d or .name==$d)) ) as $e |
+    ( if ($e|length) > 0 then $e
+      else map(select((.description|ascii_downcase)|contains($d|ascii_downcase))) end ) | .[] | .name end' <<<"$1"
+}
+mon_by_desc() {
+  local first; first=$(mon_candidates "$1" "$2" | head -1); [[ -z $first ]] && return 0
+  jq -c --arg n "$first" 'map(select(.name==$n))|first // empty' <<<"$1"
+}
+# One line per monitor setting that matches more than one monitor ("" = none).
+mon_ambiguity() {  # monitors_json want
+  local c n; c=$(mon_candidates "$1" "$2"); n=$(grep -c . <<<"$c" || true)
+  [[ $n -gt 1 ]] && printf 'monitor "%s" matches %d monitors (%s); the first one is used. Use more of the description.' "$2" "$n" "$(paste -sd, <<<"$c" | sed 's/,/, /g')"
+  return 0
+}
+
+# Keep the last 5 backups of a file in the state directory (not next to the config).
+backup_file() {
+  local f=$1 d=$STATE_DIR/backups b; [[ -s $f ]] || return 0
+  b=$(basename "$f"); mkdir -p "$d"
+  cp -f "$f" "$d/$b.bak-$(date +%Y%m%d-%H%M%S-%N)"
+  ls -1t "$d/$b".bak-* 2>/dev/null | tail -n +6 | while IFS= read -r old; do rm -f -- "$old"; done
+}
+
+# The monitor that takes the apps of a monitor that is not connected.
+fallback_monitor() {
+  local mons=$1 want f
+  want=$(setting fallback "")
+  if [[ -n $want ]]; then f=$(mon_by_desc "$mons" "$want"); [[ -n $f ]] && { echo "$f"; return; }; fi
+  while IFS= read -r desc; do
+    [[ -z $desc ]] && continue
+    f=$(mon_by_desc "$mons" "$desc"); [[ -n $f ]] && { echo "$f"; return; }
+  done < <(wm_monitor_order)
+  jq -c 'sort_by(.id)|first // empty' <<<"$mons"
+}
+
+# Geometry in percent of the monitor's usable area (minus bars) → "x y w h" pixels
+# in Hyprland's layout coordinates (scaled, rotation aware).
+geom_px() {  # monitor_json "x y w h"
+  jq -r '(.transform % 2 == 1) as $r |
+    ((if $r then .height else .width end) / .scale | floor) as $w |
+    ((if $r then .width else .height end) / .scale | floor) as $h |
+    [.x, .y, $w, $h, .reserved[0], .reserved[1], .reserved[2], .reserved[3]] | @tsv' <<<"$1" \
+  | awk -F'\t' -v g="$2" 'BEGIN{split(g, p, " ")} {
+      ox = $1 + $5; oy = $2 + $6; ow = $3 - $5 - $7; oh = $4 - $6 - $8
+      printf "%d %d %d %d\n", ox + p[1]*ow/100 + 0.5, oy + p[2]*oh/100 + 0.5, p[3]*ow/100 + 0.5, p[4]*oh/100 + 0.5 }'
+}
+geom_pct() {  # monitor_json "at_x at_y w h" (pixels) → "x y w h" percent, one decimal
+  jq -r '(.transform % 2 == 1) as $r |
+    ((if $r then .height else .width end) / .scale | floor) as $w |
+    ((if $r then .width else .height end) / .scale | floor) as $h |
+    [.x, .y, $w, $h, .reserved[0], .reserved[1], .reserved[2], .reserved[3]] | @tsv' <<<"$1" \
+  | awk -F'\t' -v g="$2" 'BEGIN{split(g, p, " ")} {
+      ox = $1 + $5; oy = $2 + $6; ow = $3 - $5 - $7; oh = $4 - $6 - $8
+      printf "%.1f %.1f %.1f %.1f\n", (p[1]-ox)*100/ow, (p[2]-oy)*100/oh, p[3]*100/ow, p[4]*100/oh }' \
+  | sed -E 's/\.0( |$)/\1/g'
+}
+
+# ----------------------------------------------------------------- capture ---
+trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+slug() { local s; s=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -E 's/\\//g; s/[^a-z0-9]+/-/g; s/^-+|-+$//g'); echo "${s:-app}"; }
+rx_escape() { printf '%s' "$1" | sed -E 's/[][\.^$*+?(){}|]/\\&/g'; }
+BROWSER_RX='^(google-chrome|chromium|brave-browser|brave-origin|Brave-browser|microsoft-edge|Vivaldi-stable|helium)$'
+
+# --------------------------------------------------- browser session (URLs) ---
+# Chromium browsers keep their open windows in PROFILE/Sessions/Session_* (SNSS: a list of
+# commands). It is only read: for each open window, the title and URL of its active tab.
+browser_root() {  # window class → the browser's config folder (empty: not known)
+  case $1 in
+    google-chrome) echo "$XCONF/google-chrome" ;;
+    chromium) echo "$XCONF/chromium" ;;
+    brave-browser|Brave-browser|brave-origin) echo "$XCONF/BraveSoftware/Brave-Browser" ;;
+    microsoft-edge) echo "$XCONF/microsoft-edge" ;;
+    Vivaldi-stable) echo "$XCONF/vivaldi" ;;
+  esac
+}
+SNSS_PY='
+import json, os, struct, sys, glob
+mode, root = sys.argv[1], sys.argv[2]
+profiles = [d for d in sorted(glob.glob(os.path.join(root, "*"))) if os.path.isfile(os.path.join(d, "Preferences"))]
+if mode == "restore":
+    # "Continue where you left off" is session.restore_on_startup = 1.
+    for d in profiles:
+        try:
+            with open(os.path.join(d, "Preferences"), encoding="utf-8") as f:
+                if (json.load(f).get("session") or {}).get("restore_on_startup") == 1:
+                    print(os.path.basename(d))
+        except (OSError, ValueError, AttributeError):
+            pass
+    sys.exit(0)
+
+def windows(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:4] != b"SNSS":
+        return []
+    tabs, wins, closed, pos = {}, {}, set(), 8
+    def pair(b):
+        return struct.unpack_from("<ii", b)
+    while pos + 2 <= len(data):
+        size, = struct.unpack_from("<H", data, pos); pos += 2
+        if size == 0 or pos + size > len(data):
+            break
+        cid, body = data[pos], data[pos + 1:pos + size]; pos += size
+        try:
+            if cid == 0:                                   # tab -> window
+                w, t = pair(body); tabs.setdefault(t, {})["win"] = w; wins.setdefault(w, {})
+            elif cid == 2:                                 # tab position in its window
+                t, i = pair(body); tabs.setdefault(t, {})["idx"] = i
+            elif cid == 6:                                 # a navigation of a tab (pickle)
+                p = 4; t, i = struct.unpack_from("<ii", body, p); p += 8
+                n, = struct.unpack_from("<i", body, p); p += 4
+                url = body[p:p + n].decode("utf-8", "replace"); p += (n + 3) & ~3
+                n, = struct.unpack_from("<i", body, p); p += 4
+                title = body[p:p + 2 * n].decode("utf-16-le", "replace")
+                tabs.setdefault(t, {}).setdefault("navs", {})[i] = (url, title)
+            elif cid == 7:                                 # current navigation of a tab
+                t, i = pair(body); tabs.setdefault(t, {})["sel"] = i
+            elif cid == 8:                                 # active tab of a window
+                w, i = pair(body); wins.setdefault(w, {})["sel"] = i
+            elif cid == 16:                                # tab closed
+                tabs.pop(struct.unpack_from("<i", body)[0], None)
+            elif cid == 17:                                # window closed
+                closed.add(struct.unpack_from("<i", body)[0])
+        except struct.error:
+            continue
+    out = []
+    for w, wd in wins.items():
+        if w in closed:
+            continue
+        mine = [t for t in tabs.values() if t.get("win") == w and t.get("navs")]
+        if not mine:
+            continue
+        act = [t for t in mine if t.get("idx", 0) == wd.get("sel", 0)] if len(mine) > 1 else mine
+        if len(act) != 1:
+            continue
+        navs = act[0]["navs"]; i = act[0].get("sel", max(navs))
+        if i in navs:
+            url, title = navs[i]
+            out.append({"title": title, "url": url})
+    return out
+
+res = []
+for d in profiles:
+    files = sorted(glob.glob(os.path.join(d, "Sessions", "Session_*")), key=os.path.getmtime)
+    if not files and os.path.isfile(os.path.join(d, "Current Session")):
+        files = [os.path.join(d, "Current Session")]
+    if files:
+        try:
+            res += windows(files[-1])
+        except OSError:
+            pass
+print(json.dumps(res))
+'
+browser_tabs() {  # window class → JSON [{title,url}] of the active tab of each open window
+  local root; root=$(browser_root "$1")
+  [[ -n $root && -d $root ]] && command -v python3 >/dev/null 2>&1 || { echo '[]'; return; }
+  python3 -I -c "$SNSS_PY" tabs "$root" 2>/dev/null || echo '[]'
+}
+browser_restores() {  # window class → profile names with "Continue where you left off"
+  local root; root=$(browser_root "$1")
+  [[ -n $root && -d $root ]] && command -v python3 >/dev/null 2>&1 || return 0
+  python3 -I -c "$SNSS_PY" restore "$root" 2>/dev/null | paste -sd, | sed 's/,/, /g'
+}
+# The URL of a window, by its title: "<tab title> - <browser>". Only when exactly one URL
+# fits that title (two windows showing the same page are fine; two pages with the same
+# title are not).
+browser_url_for() {  # tabs_json window_title → url (empty when not sure)
+  jq -r --arg t "$2" '[.[] | .title as $x | select($x != "" and (($t | startswith($x + " - ")) or $t == $x)) | .url] | unique
+    | if length == 1 then .[0] else empty end' <<<"$1"
+}
+
+browser_bin() {  # pid → command name of the browser that owns the window
+  local exe; exe=$(readlink "$PROC/$1/exe" 2>/dev/null)
+  case $exe in
+    */google/chrome/*) echo google-chrome-stable ;;
+    */chromium*) echo chromium ;;
+    */brave*) echo brave ;;
+    */msedge*|*/microsoft-edge*) echo microsoft-edge-stable ;;
+    */vivaldi*) echo vivaldi-stable ;;
+    "") echo google-chrome-stable ;;
+    *) basename "$exe" ;;
+  esac
+}
+desktop_exec() {  # class → Exec line of its .desktop file (field codes removed)
+  local dir f c=$1 lc; lc=$(printf '%s' "$c" | tr 'A-Z' 'a-z'); local IFS=:
+  for dir in $APP_DIRS; do
+    [[ -d $dir ]] || continue
+    for f in "$dir"/*.desktop; do
+      [[ -f $f ]] || continue
+      if grep -Fxiq "StartupWMClass=$c" "$f" 2>/dev/null \
+         || [[ $(basename "$f" .desktop | tr 'A-Z' 'a-z') == "$lc" ]]; then
+        grep -m1 '^Exec=' "$f" | sed -E 's/^Exec=//; s/ %[a-zA-Z]//g; s/[[:space:]]+$//'; return 0
+      fi
+    done
+  done; return 1
+}
+# Best guess at the command that opens a window, plus where the guess came from.
+deduce_command() {  # client_json → "command<TAB>note"
+  local c cls pid cmd
+  cls=$(jq -r '.class' <<<"$1"); pid=$(jq -r '.pid' <<<"$1")
+  if [[ $cls =~ ^(chrome|chromium|brave|msedge)-([a-p]{32})-(.+)$ ]]; then          # Chromium app by id
+    printf '%s --profile-directory=%q --app-id=%s\tweb app (id from window class)\n' "$(browser_bin "$pid")" "${BASH_REMATCH[3]}" "${BASH_REMATCH[2]}"; return
+  fi
+  if [[ $cls =~ ^chrome-([A-Za-z0-9.-]+)__-(.+)$ ]]; then                              # web app by URL (root path)
+    local url="https://${BASH_REMATCH[1]}/"
+    if command -v omarchy-launch-webapp >/dev/null 2>&1 || [[ -n ${SNAPBOOT_ASSUME_OMARCHY:-} ]]; then
+      printf 'omarchy-launch-webapp %s\tweb app; URL guessed from the window class\n' "$url"
+    else printf '%s --app=%s\tweb app; URL guessed from the window class\n' "$(browser_bin "$pid")" "$url"; fi; return
+  fi
+  if [[ $cls =~ $BROWSER_RX ]]; then
+    if [[ -n ${2:-} ]]; then printf '%s --new-window\tbrowser window; its URL is the active tab when captured\n' "$(browser_bin "$pid")"
+    else printf '%s --new-window\tTODO: add the URL this window should open (url = ...); its tab could not be matched for sure\n' "$(browser_bin "$pid")"; fi
+    return
+  fi
+  if cmd=$(desktop_exec "$cls"); then printf '%s\tfrom its .desktop file\n' "$cmd"; return; fi
+  if [[ -r $PROC/$pid/cmdline ]]; then
+    cmd=$(tr '\0' '\n' <"$PROC/$pid/cmdline" | while IFS= read -r a; do printf '%q ' "$a"; done)
+    cmd=${cmd% }
+    if [[ -n $cmd ]]; then printf '%s\tfrom the running process\n' "$cmd"; return; fi
+  fi
+  printf '%s\tTODO: could not deduce the command\n' "TODO"
+}
+
+# One [app] block for a client. $1 client JSON, $2 monitors JSON, $3 entry name,
+# $4 "launch" (it opens the app) or "adopt" (another entry already opened the process).
+app_block() {
+  local cl=$1 mons=$2 name=$3 how=$4 cls title mode mon desc ws slot geom cmd note fs fl at sz url=""
+  cls=$(jq -r '.class' <<<"$cl"); title=$(jq -r '.title' <<<"$cl")
+  fs=$(jq -r '.fullscreen' <<<"$cl"); fl=$(jq -r '.floating' <<<"$cl")
+  mode=tile; [[ $fl == true ]] && mode=float; [[ $fs == 2 || $fs == 3 ]] && mode=fullscreen
+  mon=$(mon_by_id "$mons" "$(jq -r '.monitor' <<<"$cl")"); desc=$(jq -r '.description' <<<"$mon")
+  ws=$(jq -r '.workspace.id' <<<"$cl"); slot=$(wm_desktop_slot "$ws")
+  printf '\n# %s\n[app %s]\n' "window title when captured: ${title:0:70}" "$name"
+  if [[ $how == launch ]]; then
+    [[ $cls =~ $BROWSER_RX && -n ${BTABS[$cls]:-} ]] && url=$(browser_url_for "${BTABS[$cls]}" "$title")
+    IFS=$'\t' read -r cmd note < <(deduce_command "$cl" "$url")
+    [[ $note == TODO* ]] && printf '# %s\n' "$note"
+    printf 'command = %s\n' "$cmd"
+    if [[ -n $url ]]; then
+      printf 'url = %s\n' "$url"
+      [[ -n ${BRESTORE[$cls]:-} ]] && printf '# WARNING: %s\n' "$(restore_warning "$cls" "${BRESTORE[$cls]}")"
+    fi
+    [[ $note != TODO* ]] && printf '# (command: %s; edit it by hand if it is not right)\n' "$note"
+    [[ $note == *"running process"* ]] && printf '# WARNING: copied from the running process arguments. Remove any token, key or password before you share this file.\n'
+  else
+    printf '# opened by an earlier entry (same process); this one only places its window\n'
+  fi
+  printf 'class = ^%s$\n' "$(rx_escape "$cls")"
+  [[ $how == adopt || ${CLASS_COUNT[$cls]:-1} -gt 1 && ! $cls =~ $BROWSER_RX ]] && printf 'title = ^%s\n' "$(rx_escape "$(awk -F' · ' '{print (NF>1 ? $1 " · " $2 : $1)}' <<<"$title")")"
+  printf 'monitor = %s\ndesktop = %s\nmode = %s\n' "$desc" "$slot" "$mode"
+  if [[ $mode == float ]]; then
+    at=$(jq -r '.at|"\(.[0]) \(.[1])"' <<<"$cl"); sz=$(jq -r '.size|"\(.[0]) \(.[1])"' <<<"$cl")
+    geom=$(geom_pct "$mon" "$at $sz"); printf 'geometry = %s\n' "$geom"
+  fi
+  [[ $cls =~ $BROWSER_RX ]] || printf 'single = yes\n'
+}
+
+# The windows a capture saves: mapped, on a real desktop, not skipped, not the one it was
+# run from, and never the configurator's own window, wherever the capture was started.
+capturable() { jq -c --arg skip "${1:-}" --arg self "${2:-}" --arg ui "$UI_CLASS" '[ .[] | select((.mapped // true) and (.hidden|not) and .workspace.id > 0
+                 and .class != $ui
+                 and ($skip == "" or (.class|test($skip)|not)) and ($self == "" or .address != $self)) ] | sort_by(.workspace.id, .at[0], .at[1])' ; }
+
+# The window this command was launched from (usually the terminal): the client whose
+# process is the nearest ancestor of this one. Walks /proc/PID/stat up to PID 1, so a
+# tmux or a shell in between does not matter. Prints its address, or nothing when the
+# command did not come from a window (the bar menu, the login autostart).
+self_window() {
+  local clients=$1 pid=${SNAPBOOT_SELF_PID:-$$} st addr n=0
+  while [[ $pid =~ ^[0-9]+$ && $pid -gt 1 && $n -lt 64 ]]; do
+    addr=$(jq -r --argjson p "$pid" '[.[]|select(.pid==$p)]|first|.address // empty' <<<"$clients")
+    [[ -n $addr ]] && { echo "$addr"; return 0; }
+    [[ -r $PROC/$pid/stat ]] || return 0
+    st=$(<"$PROC/$pid/stat") || return 0
+    st=${st##*) }; set -- $st; pid=${2:-}; n=$((n+1))      # fields after the name: state ppid …
+  done
+  return 0
+}
+
+example_conf() {
+  cat <<'EOF'
+# Snapboot configuration.
+#
+# Snapboot opens these apps when you log in and puts each window on its monitor,
+# desktop and size. Entries run in file order. Lines starting with # are comments
+# (a # inside a line is part of the value). Create this file from what is on your
+# screen now with:  snapboot capture     Preview without touching anything:  snapboot apply --dry-run
+
+[settings]
+# Seconds to wait after login before opening anything (let the bar and the shell start).
+startup_delay = 3
+# Seconds to wait for each app's window before giving up and going on with the next.
+timeout = 30
+# Where apps go when their monitor is not connected (monitor description). Empty =
+# the monitor that owns Omarchy's first workspaces.
+fallback =
+# Put the keyboard focus back where it was after placing each window.
+restore_focus = yes
+# Compositor backend: auto (detect it) or a name from backends/ (today: hyprland).
+backend = auto
+# Command prefix that starts apps (Omarchy: uwsm-app --). Empty = start them directly.
+launcher = uwsm-app --
+
+# One block per app. Every key but command/class/monitor/desktop is optional.
+#
+#   command  = how to start it (run by bash -c). Leave it out to only place a window that
+#              another entry (or the app itself) opens: it is looked for by class/title.
+#   url      = for a browser window: the page it opens (added after command, which should
+#              end in --new-window). "snapboot capture" fills it from the active tab.
+#   class    = regular expression for the Hyprland window class.
+#   title    = optional regular expression for the title. Several windows of one app
+#              (browser windows, charts) are told apart by the order they are opened in,
+#              or by their title when the app sets it itself.
+#   monitor  = monitor description as in "hyprctl monitors" (survives changing the port).
+#              Part of it is enough, any case: "Example Monitor 27". If it matches more than one
+#              monitor, "snapboot check" and the log say so and the first one is used.
+#   desktop  = Omarchy desktop 1-10 on that monitor (Super + number).
+#   mode     = tile (default), float or fullscreen.
+#   geometry = only for float: "x y width height" in percent of the monitor's usable area.
+#   single   = yes: if a window already matches, use it and do not start the app again.
+#   place    = no: only start the app (it places its own windows).
+#   timeout  = seconds to wait for this window (default: [settings] timeout).
+#   enabled  = no to skip the entry without deleting it.
+
+# [app notes]
+# command  = obsidian
+# class    = ^obsidian$
+# monitor  = Example Monitor 27
+# desktop  = 1
+# mode     = tile
+#
+# Left 60 %, right 40 % of the same monitor (floating windows keep exact proportions):
+# [app editor]
+# command  = code
+# class    = ^Code$
+# monitor  = Example Monitor 27
+# desktop  = 2
+# mode     = float
+# geometry = 0 0 60 100
+# single   = yes
+#
+# [app chat]
+# command  = signal-desktop
+# class    = ^signal$
+# monitor  = Example Monitor 27
+# desktop  = 2
+# mode     = float
+# geometry = 60 0 40 100
+EOF
+}
+
+write_conf_header() { example_conf | sed -n '1,/^# Command prefix/p;/^launcher =/p' ; }
+
+cmd_capture() {
+  local out=$CONF stdout=0 skip="" a keep=0 merge=0
+  while [[ $# -gt 0 ]]; do case $1 in
+    --stdout) stdout=1 ;; --output) out=$2; shift ;; --skip-class) skip=$2; shift ;; --keep-self) keep=1 ;; --merge) merge=1 ;;
+    *) die "Unknown command: %s" "$1" ;; esac; shift; done
+  wm_env
+  local mons cls list n=0 i name cl how all self=""
+  mons=$(monitors_json); all=$(clients_json)
+  [[ $keep == 1 ]] || self=$(self_window "$all")   # not the terminal this was typed in
+  cls=$(capturable "$skip" "$self" <<<"$all")
+  declare -A seen_slug=() seen_class=() BTABS=() BRESTORE=(); CLASS_COUNT=()
+  while IFS= read -r c; do CLASS_COUNT[$c]=$(( ${CLASS_COUNT[$c]:-0} + 1 )); done < <(jq -r '.[].class' <<<"$cls")
+  # Browser windows: the URL of their active tab, read from the browser's session file.
+  for c in "${!CLASS_COUNT[@]}"; do
+    [[ $c =~ $BROWSER_RX ]] || continue
+    BTABS[$c]=$(browser_tabs "$c"); BRESTORE[$c]=$(browser_restores "$c")
+  done
+  local body="" settings="" ; declare -A BLOCK=(); local -a ORDER=()
+  if [[ -r $CONF ]] && CJ=$(conf_json); then
+    settings=$(awk '/^\[settings\]/{p=1} /^\[/&&!/^\[settings\]/{p=0} p{l[++n]=$0} END{while(n>0&&(l[n]~/^#/||l[n]==""))n--; for(i=1;i<=n;i++)print l[i]}' "$CONF")
+  fi
+  [[ -z $settings ]] && settings=$(example_conf | sed -n '/^\[settings\]/,/^launcher/p')
+  # Browsers first within a workspace keeps repeated windows in screen order.
+  while IFS= read -r cl; do
+    local c; c=$(jq -r '.class' <<<"$cl")
+    name=$(slug "$c"); i=${seen_slug[$name]:-0}; seen_slug[$name]=$((i+1)); [[ $i -gt 0 ]] && name="$name-$((i+1))"
+    how=launch
+    # A second window of a non-browser app is opened by the first one's process.
+    if [[ ! $c =~ $BROWSER_RX && -n ${seen_class[$c]:-} ]]; then how=adopt; fi
+    seen_class[$c]=1
+    BLOCK[$name]=$(app_block "$cl" "$mons" "$name" "$how"); ORDER+=("$name")
+    body+="${BLOCK[$name]}"$'\n'; n=$((n+1))
+  done < <(jq -c '.[]' <<<"$cls")
+  if [[ $merge == 1 && $stdout == 0 && -s $out ]]; then capture_merge "$out"; capture_url_note "$body"; return; fi
+  local text
+  text=$(printf '# Written by "snapboot capture" on %s. Edit freely; run "snapboot apply --dry-run" to preview.\n\n%s\n%s\n' \
+        "$(date '+%F %T')" "$settings" "$body")
+  if [[ $stdout == 1 ]]; then printf '%s\n' "$text"; return 0; fi
+  mkdir -p "$(dirname "$out")"
+  if [[ -s $out ]]; then backup_file "$out"; t "Previous configuration kept in %s\n" "$STATE_DIR/backups/"; fi
+  printf '%s\n' "$text" >"$out"; t "Saved %d app(s) to %s\n" "$n" "$out"
+  capture_url_note "$body"
+  grep -q TODO "$out" && { t "Edit the file to fix the commands marked TODO."; echo; }
+}
+capture_url_note() {  # body of the captured blocks → one line about browser URLs
+  local with without
+  with=$(grep -c '^url = ' <<<"$1"); without=$(grep -c 'TODO: add the URL' <<<"$1")
+  [[ $((with + without)) -gt 0 ]] && t "Browser windows: %d with the URL of their active tab, %d without (their tab could not be matched for sure).\n" "$with" "$without"
+  grep -q '^# WARNING: .*last session' <<<"$1" && { grep -m1 '^# WARNING: .*last session' <<<"$1" | sed 's/^# WARNING: //'; }
+  return 0
+}
+restore_warning() {  # class profiles
+  t "%s reopens its last session when it starts (\"Continue where you left off\", profile %s): its windows may open twice. Turn that off in the browser, or remove url from these entries." "$1" "$2"
+}
+
+cmd_init() {
+  [[ -e $CONF ]] && { t "%s already exists\n" "$CONF"; return 0; }
+  mkdir -p "$(dirname "$CONF")"; example_conf >"$CONF"; t "Created %s\n" "$CONF"
+}
+
+# Add the focused window (or the previous one, or one after a delay) to the config.
+# "capture --merge": update the position of the entries that already exist (matched by
+# class, and by title when both have one), add the new windows at the end, and keep every
+# entry whose app is not open now. Comments, commands and the order of the file stay.
+# Uses BLOCK / ORDER from cmd_capture.
+capture_merge() {
+  local out=$1 tmp plan cap ex
+  tmp=$(mktemp "${TMPDIR:-/tmp}/snapboot-cap.XXXXXX") || die "Cannot create a temporary file."
+  { for name in "${ORDER[@]}"; do printf '%s\n' "${BLOCK[$name]}"; done; } >"$tmp"
+  cap=$(conf_json "$tmp") || cap='{"apps":[]}'; ex=$(conf_json "$out") || ex='{"apps":[]}'
+  plan=$(jq -n -c --argjson cap "$cap" --argjson ex "$ex" '
+    reduce $cap.apps[] as $c ({used: [], upd: [], add: []};
+      ( .used as $u | [ $ex.apps[] | select(._name as $n | (.class // "") == ($c.class // "") and (($u | index($n)) == null)) ] ) as $cand
+      | ( ($cand | map(select((.title // "") == ($c.title // ""))) | first) // ($cand | map(select((.title // "") == "" or ($c.title // "") == "")) | first) ) as $m
+      | if $m == null then .add += [$c._name]
+        else .used += [$m._name]
+           | if ($m.place // "yes") == "no" then .
+             else .upd += [{name: $m._name, monitor: $c.monitor, desktop: $c.desktop, mode: $c.mode, geometry: ($c.geometry // "")}] end
+        end)
+    | . as $st | {upd, add, kept: (($ex.apps | map(._name)) - $st.used | length), matched: (.used | length)}')
+  local names; names=$(jq -r '.apps[]._name' <<<"$ex")
+  # edits: name TAB key TAB value (empty value = delete the line)
+  local edits; edits=$(jq -r '.upd[] | .name as $n | ["monitor","desktop","mode","geometry"][] as $k | [$n, $k, .[$k]] | @tsv' <<<"$plan")
+  backup_file "$out"
+  awk -F'\t' -v edits="$edits" '
+    BEGIN { n = split(edits, L, "\n"); for (i = 1; i <= n; i++) { split(L[i], f, "\t"); if (f[1] != "") val[f[1] SUBSEP f[2]] = f[3]; has[f[1]] = 1 } }
+    function trim(x) { sub(/^[ \t\r]+/, "", x); sub(/[ \t\r]+$/, "", x); return x }
+    function flush(   i, k, done, last) {
+      if (cnt == 0) return
+      if (name != "" && (name in has)) {
+        last = 0
+        for (i = 1; i <= cnt; i++) if (key[i] != "") last = i
+        for (i = 1; i <= cnt; i++) {
+          k = key[i]
+          if (k in want) { done[k] = 1; if (want[k] == "") continue; print k " = " want[k]
+            } else print buf[i]
+          if (i == last) for (j = 1; j <= 4; j++) { kk = order[j]; if (!(kk in done) && want[kk] != "" && !(kk in seen)) { print kk " = " want[kk]; done[kk] = 1 } }
+        }
+      } else for (i = 1; i <= cnt; i++) print buf[i]
+      cnt = 0
+    }
+    /^[ \t]*\[/ { flush(); h = trim($0); name = ""
+      if (h ~ /^\[[ \t]*app[ \t]+/) { name = h; sub(/^\[[ \t]*app[ \t]+/, "", name); sub(/[ \t]*\]$/, "", name) }
+      split("", want); split("", seen); order[1]="monitor"; order[2]="desktop"; order[3]="mode"; order[4]="geometry"
+      for (j = 1; j <= 4; j++) if ((name SUBSEP order[j]) in val) want[order[j]] = val[name SUBSEP order[j]]
+      cnt = 1; buf[1] = $0; key[1] = ""; next }
+    { cnt++; buf[cnt] = $0; key[cnt] = ""
+      if ($0 !~ /^[ \t]*(#|$)/ && index($0, "=") > 0) { kk = tolower(trim(substr($0, 1, index($0, "=") - 1))); if (kk in want) { key[cnt] = kk; seen[kk] = 1 } else key[cnt] = "_" } }
+    END { flush() }' "$out" >"$out.snapboot.tmp" || { rm -f "$tmp" "$out.snapboot.tmp"; die "Merge failed; the file was not changed."; }
+  mv -f "$out.snapboot.tmp" "$out"
+  # New windows: their blocks go at the end, with a free name.
+  local nm new nadd=0 base i
+  while IFS= read -r nm; do
+    [[ -n $nm ]] || continue
+    new=$nm; i=1; while grep -qxF "$new" <<<"$names"; do i=$((i+1)); new="$nm-$i"; done
+    names+=$'\n'"$new"
+    { printf '%s\n' "${BLOCK[$nm]}" | sed "s/^\[app $nm\]\$/[app $new]/"; } >>"$out"; nadd=$((nadd+1))
+  done < <(jq -r '.add[]' <<<"$plan")
+  rm -f "$tmp"
+  t "Merged into %s: %d updated, %d added, %d kept as they were\n" "$out" "$(jq '.upd|length' <<<"$plan")" "$nadd" "$(jq '.kept' <<<"$plan")"
+  t "Previous configuration kept in %s\n" "$STATE_DIR/backups/"
+}
+
+cmd_add() {
+  local delay=0 prev=0 a keep=0
+  while [[ $# -gt 0 ]]; do case $1 in --delay) delay=$2; shift ;; --previous) prev=1 ;; --keep-self) keep=1 ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
+  wm_env
+  [[ $delay -gt 0 ]] && sleep "$delay"
+  local cl
+  if [[ $prev == 1 ]]; then
+    # The window before this one in the focus history; never the window this was typed in.
+    local all self=""; all=$(clients_json); [[ $keep == 1 ]] || self=$(self_window "$all")
+    cl=$(jq -c --arg self "$self" '[.[]|select(.focusHistoryID>=1 and (.address != $self))]|sort_by(.focusHistoryID)|first // empty' <<<"$all")
+  else a=$(active_addr); [[ -n $a ]] && cl=$(clients_json | jq -c --arg a "$a" '[.[]|select(.address==$a)]|first // empty'); fi
+  [[ -n ${cl:-} ]] || die "No window has the focus."
+  [[ -e $CONF ]] || cmd_init >/dev/null
+  CJ=$(conf_json) || CJ='{"settings":{},"apps":[]}'
+  local c pid name how=launch i=1
+  c=$(jq -r '.class' <<<"$cl"); pid=$(jq -r '.pid' <<<"$cl"); name=$(slug "$c")
+  while jq -e --arg n "$name" '.apps[]|select(._name==$n)' <<<"$CJ" >/dev/null 2>&1; do i=$((i+1)); name="$(slug "$c")-$i"; done
+  [[ $c =~ $BROWSER_RX ]] || { jq -e --arg c "^$(rx_escape "$c")\$" '.apps[]|select(.class==$c and ((.command // "") != ""))' <<<"$CJ" >/dev/null 2>&1 && how=adopt; }
+  backup_file "$CONF"
+  app_block "$cl" "$(monitors_json)" "$name" "$how" >>"$CONF"
+  t "Added %s to %s\n" "$name" "$CONF"
+}
+
+cmd_remove() {
+  [[ $# -eq 1 ]] || die "Unknown command: %s" "remove"
+  load_conf
+  jq -e --arg n "$1" '.apps[]|select(._name==$n)' <<<"$CJ" >/dev/null || die "No such entry: %s" "$1"
+  backup_file "$CONF"
+  awk -v n="$1" '
+    /^[ \t]*\[/ { h=$0; sub(/^[ \t]*\[[ \t]*/,"",h); sub(/[ \t]*\].*$/,"",h); skip = (h == "app " n) }
+    !skip { print }' "$CONF" >"$CONF.tmp" && mv -f "$CONF.tmp" "$CONF"
+  t "Removed %s\n" "$1"
+}
+
+cmd_list() {
+  load_conf
+  jq -r '.apps[] | [._name, (.monitor // "-"), (.desktop // "-"), (.mode // "tile"), (.geometry // ""), (.enabled // "yes")] | @tsv' <<<"$CJ" \
+  | awk -F'\t' 'BEGIN{printf "%-18s %-34s %-4s %-10s %-18s %s\n","NAME","MONITOR","DESK","MODE","GEOMETRY","ON"}
+                {printf "%-18s %-34.34s %-4s %-10s %-18s %s\n",$1,$2,$3,$4,$5,$6}'
+}
+
+# ------------------------------------------------------------------- import ---
+cmd_import() {
+  local src=${SNAPBOOT_IMPORT_DEFAULT:-$XCONF/omarchy/escritorios.conf} out=$CONF stdout=0
+  while [[ $# -gt 0 ]]; do case $1 in --stdout) stdout=1 ;; --output) out=$2; shift ;; *) src=$1 ;; esac; shift; done
+  [[ -r $src ]] || die "No such entry: %s" "$src"
+  local mons=[]; wm_env_soft && mons=$(monitors_json)
+  local text n=0 ws cls cmd name b slot desc i
+  declare -A seen=()
+  text=$(printf '# Imported from %s on %s\n\n%s\n' "$src" "$(date '+%F %T')" "$(example_conf | sed -n '/^\[settings\]/,/^launcher/p')")
+  while IFS='|' read -r ws cls cmd; do
+    ws=$(trim "$ws"); cls=$(trim "$cls"); cmd=$(trim "$cmd")
+    [[ -z $ws || $ws == \#* || -z $cmd ]] && continue
+    name=$(slug "$cls"); i=${seen[$name]:-0}; seen[$name]=$((i+1)); [[ $i -gt 0 ]] && name="$name-$((i+1))"
+    text+=$'\n'"[app $name]"$'\n'"command = $cmd"$'\n'"class = $cls"$'\n'
+    if [[ $ws == - ]]; then text+="place = no"$'\n'
+    else
+      slot=$(wm_desktop_slot "$ws"); desc=$(wm_desktop_owner "$ws" "$mons")
+      if [[ -z $desc ]]; then desc="TODO"; echo "snapboot: $(t "Cannot resolve the monitor of workspace %s" "$ws")" >&2; fi
+      text+="monitor = $desc"$'\n'"desktop = $slot"$'\n'"mode = tile"$'\n'
+    fi
+    text+="single = no"$'\n'; n=$((n+1))
+  done <"$src"
+  if [[ $stdout == 1 ]]; then printf '%s\n' "$text"; return 0; fi
+  mkdir -p "$(dirname "$out")"; backup_file "$out"
+  printf '%s\n' "$text" >"$out"; t "Imported %d app(s) into %s\n" "$n" "$out"
+}
+
+# ------------------------------------------------------------ export / import ---
+# A file to share is a snapboot.conf with a version header. Monitors are not named by
+# their description (it can hold the serial number and only fits this computer): each
+# one is a [monitor N] section with the model without the serial, its place left to
+# right and its size, and the apps point to it with "monitor = @N". Comments are left
+# out (they can hold window titles). Importing never runs anything.
+EXPORT_FORMAT=1
+EXPORT_APP_KEYS='["command","url","class","title","monitor","desktop","mode","geometry","single","place","timeout","enabled"]'
+EXPORT_SETTINGS='["startup_delay","timeout","fallback","restore_focus"]'
+
+# [app NAME] entries whose command was copied from a running process (it may hold a token).
+conf_process_commands() {
+  awk '/^[ \t]*\[app /{n=$0; sub(/^[ \t]*\[app[ \t]+/,"",n); sub(/[ \t]*\].*$/,"",n); next}
+       /^[ \t]*\[/{n=""} n!="" && /^[ \t]*#.*running process/{print n}' "$1" | sort -u
+}
+
+cmd_export() {
+  local out="" keep=0
+  while [[ $# -gt 0 ]]; do case $1 in
+    --keep-urls) keep=1 ;; -) out=- ;; -*) die "Unknown command: %s" "$1" ;; *) out=$1 ;; esac; shift; done
+  [[ -n $out ]] || die "Say where to save it: snapboot export FILE"
+  load_conf
+  if [[ $out != - && -e $out && $(readlink -f "$out") == $(readlink -f "$CONF") ]]; then die "That is your own configuration file; choose another name."; fi
+  local mons='[]' v m refs='[]' text urls web proc loose msg
+  if wm_env_soft 2>/dev/null; then mons=$(monitors_json); fi
+  [[ $(jq -r 'type' <<<"$mons" 2>/dev/null) == array ]] || mons='[]'
+  while IFS= read -r v; do
+    m=$(mon_by_desc "$mons" "$v")
+    refs=$(jq -c --arg v "$v" --argjson m "${m:-null}" '. + [{value: $v, mon: $m}]' <<<"$refs")
+  done < <(jq -r '[.apps[].monitor // empty] + [.settings.fallback // empty] | map(select(. != "")) | unique[]' <<<"$CJ")
+  text=$(jq -r -n --argjson cj "$CJ" --argjson refs "$refs" --argjson mons "$mons" --argjson keep "$keep" \
+       --argjson akeys "$EXPORT_APP_KEYS" --argjson skeys "$EXPORT_SETTINGS" --arg fmt "$EXPORT_FORMAT" '
+    def model($m): ($m.description // "") as $d | ($m.serial // "") as $s
+      | if $s != "" and ($d|endswith($s)) then ($d[0:(($d|length) - ($s|length))] | sub("[ \t]+$"; "")) else $d end;
+    ($mons | sort_by(.x, .y)) as $sm | ($sm | map(.name)) as $order
+    | ( [ $sm[] | . as $m | select(any($refs[]; .mon != null and .mon.name == $m.name))
+          | {id: ("port:" + .name), model: model(.), order: "\(($order | index($m.name)) + 1)/\($order | length)", size: "\(.width)x\(.height)"} ]
+      + [ $refs[] | select(.mon == null) | {id: ("text:" + .value), model: .value, order: "", size: ""} ] ) as $list
+    | ($list | to_entries | map(.value + {n: (.key + 1)})) as $mt
+    | (reduce $refs[] as $r ({}; .[$r.value] = ("@" + ([ $mt[] | select(.id == (if $r.mon then "port:" + $r.mon.name else "text:" + $r.value end)) | .n ][0] | tostring)))) as $ref
+    | "# snapboot export \($fmt)",
+      "# A Snapboot configuration to share. Import it with:  snapboot import FILE",
+      "# Monitors go by model and place (left to right), without serial numbers.",
+      "",
+      ( $mt[] | "[monitor \(.n)]", "model = \(.model)", (if .order != "" then "order = \(.order)" else empty end),
+                (if .size != "" then "size = \(.size)" else empty end), "" ),
+      "[settings]",
+      ( $skeys[] as $k | ($cj.settings[$k] // empty) as $v | select($v != "")
+        | "\($k) = \(if $k == "fallback" then $ref[$v] else $v end)" ),
+      "",
+      ( $cj.apps[] | . as $a | "[app \(._name)]",
+        ( $akeys[] as $k | ($a[$k] // empty) as $v | select($v != "" and ($k != "url" or $keep == 1))
+          | "\($k) = \(if $k == "monitor" then $ref[$v] else $v end)" ), "" )') || die "Failed: %s" "export"
+  if [[ $out == - ]]; then printf '%s\n' "$text"
+  else
+    printf '%s\n' "$text" >"$out.tmp.$$" && mv -f "$out.tmp.$$" "$out" || { rm -f "$out.tmp.$$"; die "Cannot write %s" "$out"; }
+  fi
+  urls=$(jq -r '.apps[] | select((.url // "") != "") | ._name' <<<"$CJ")
+  web=$(jq -r '.apps[] | select((.command // "") | test("[a-z]+://|www\\.")) | ._name' <<<"$CJ")
+  proc=$(conf_process_commands "$CONF")
+  loose=$(jq -r --argjson refs "$refs" '$refs[] | select(.mon == null) | .value' <<<'null')
+  {
+    [[ $out != - ]] && t "Exported %d app(s) to %s\n" "$(jq '.apps|length' <<<"$CJ")" "$out"
+    t "Monitors go by model and place, without serial numbers. Comments are left out.\n"
+    if [[ -n $urls ]]; then
+      if [[ $keep == 1 ]]; then t "Kept the URL of: %s. Saved pages can be private: check them before you share the file.\n" "$(paste -sd, <<<"$urls" | sed 's/,/, /g')"
+      else t "Left out the URL of: %s (saved pages can be private). Use --keep-urls to keep them.\n" "$(paste -sd, <<<"$urls" | sed 's/,/, /g')"; fi
+    fi
+    [[ -n $web ]] && t "These commands hold a web address; check it is not private: %s\n" "$(paste -sd, <<<"$web" | sed 's/,/, /g')"
+    [[ -n $proc ]] && t "These commands were copied from a running process and may hold a token or a password: %s\n" "$(paste -sd, <<<"$proc" | sed 's/,/, /g')"
+    while IFS= read -r v; do
+      if [[ -n $v ]]; then t "Monitor \"%s\" is not connected: it is written as it is in your file; check it has no serial number.\n" "$v"; fi
+    done <<<"$loose"
+  } >&$([[ $out == - ]] && echo 2 || echo 1)
+  return 0   # the notes above are advice; the file was written
+}
+
+# The program a command starts: its first word, after VAR=value words and "env".
+cmd_program() {
+  local w; local -a ws; read -ra ws <<<"$1"
+  for w in "${ws[@]}"; do
+    [[ $w =~ ^[A-Za-z_][A-Za-z0-9_]*= || $w == env ]] && continue
+    w=${w#\"}; w=${w%\"}; w=${w#\'}; w=${w%\'}; printf '%s' "$w"; return 0
+  done
+}
+program_missing() {  # command → the program when it is not on this computer, else nothing
+  local p; p=$(cmd_program "$1"); [[ -z $p ]] && return 0
+  # The login shell expands ~, $HOME and ${HOME}; do the same here, as plain text (no eval).
+  case $p in
+    '~' | '~/'*) p=$HOME${p#\~} ;;
+    '$HOME' | '$HOME/'*) p=$HOME${p#\$HOME} ;;
+    '${HOME}' | '${HOME}/'*) p=$HOME${p#\$\{HOME\}} ;;
+  esac
+  if [[ $p == */* ]]; then [[ -x $p ]] || printf '%s' "$p"
+  else command -v -- "$p" >/dev/null 2>&1 || printf '%s' "$p"; fi
+}
+
+# Is FILE a shared configuration (or meant to be one)? The old escritorios.conf has none
+# of these lines.
+is_share_file() { head -c 65536 "$1" 2>/dev/null | grep -qE '^(# snapboot export|[ \t]*\[(app|settings|monitor)[] \t])'; }
+
+# Problems that make a shared file unusable, one per line (empty = fine).
+share_problems() {
+  local f=$1 j first ver app name pr
+  [[ $(stat -c %s "$f" 2>/dev/null || echo 0) -le 1048576 ]] || { echo "the file is larger than 1 MB"; return; }
+  iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1 || { echo "the file is not UTF-8 text"; return; }
+  local raw
+  raw=$(LC_ALL=C grep -naP '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]' "$f" | cut -d: -f1 | head -3 | sed 's/^/line /; s/$/: control characters/'
+        LC_ALL=C grep -naP '\xE2\x80[\x8B-\x8F\xAA-\xAE]|\xE2\x81[\xA0-\xA9]|\xEF\xBB\xBF' "$f" | cut -d: -f1 | head -3 | sed 's/^/line /; s/$/: invisible or right-to-left characters (they can hide part of a command)/')
+  [[ -n $raw ]] && { printf '%s\n' "$raw"; return; }
+  first=$(head -1 "$f" | tr -d '\r')
+  if [[ $first =~ ^#\ snapboot\ export\ ([0-9]+)$ ]]; then ver=${BASH_REMATCH[1]}
+    [[ $ver -gt $EXPORT_FORMAT ]] && { echo "it was made by a newer Snapboot (format $ver); update Snapboot to import it"; return; }
+  else echo "line 1: it does not start with \"# snapboot export $EXPORT_FORMAT\" (is it a file made with snapboot export?)"; return; fi
+  j=$(conf_json "$f") || { echo "the file cannot be read"; return; }
+  jq -r --argjson akeys "$EXPORT_APP_KEYS" '
+    def known: ["startup_delay","timeout","fallback","restore_focus","launcher","backend"];
+    def mons: [.bad[] | select(._sec == "monitor")];
+    def isnum: test("^[0-9]+(\\.[0-9]+)?$");
+    (mons | map(._name)) as $mn
+    | ( .bad[] | select(._sec != "monitor" or ._bad != null)
+        | "line \(._line): not understood: \(._bad // ("[" + ._sec + (if ._name != "" then " " + ._name else "" end) + "]"))" ),
+      ( mons[] | ._name as $n | ._line as $l
+        | ( if ($n|test("^[1-9][0-9]{0,2}$")|not) then "line \($l): [monitor \($n)] must be a number" else empty end ),
+          ( if ($mn | map(select(. == $n)) | length) > 1 then "line \($l): [monitor \($n)] appears twice" else empty end ),
+          ( if (.model // "") == "" then "line \($l): [monitor \($n)] needs a model" else empty end ),
+          ( if (.order // "") != "" and ((.order|test("^[1-9][0-9]*/[1-9][0-9]*$"))|not) then "line \($l): order must be like 2/3" else empty end ),
+          ( if (.size // "") != "" and ((.size|test("^[0-9]+x[0-9]+$"))|not) then "line \($l): size must be like 1920x1080" else empty end ),
+          ( keys[] | select(startswith("_")|not) | select(IN("model","order","size")|not) | "line \($l): [monitor \($n)] has an unknown key: \(.)" ) ),
+      ( .settings._bad // empty | "[settings]: not understood: \(.)" ),
+      ( .apps[] | select(._bad != null) | "line \(._line): [app \(._name)] has a line not understood: \(._bad)" ),
+      ( .settings | to_entries[] | select(.key|startswith("_")|not)
+        | if (.key | IN(known[]) | not) then "[settings]: unknown key: \(.key)"
+          elif (.key | IN("startup_delay","timeout")) and ((.value|isnum)|not) then "[settings]: \(.key) must be a number"
+          elif .key == "restore_focus" and (.value|IN("yes","no")|not) then "[settings]: restore_focus must be yes or no"
+          elif .key == "fallback" and .value != "" and ((.value|ltrimstr("@")) as $r | (.value|startswith("@")) and ($mn|index($r)) != null | not) then "[settings]: fallback must be @N, one of the [monitor N] sections"
+          else empty end ),
+      ( [.apps[]._name] as $names | .apps[] | ._name as $n | ._line as $l
+        | ( if ($n|test("^[^][#=]{1,64}$")|not) then "line \($l): the app name is empty or has [ ] # =" else empty end ),
+          ( if ($names | map(select(. == $n)) | length) > 1 then "line \($l): [app \($n)] appears twice" else empty end ),
+          ( keys[] | select(startswith("_")|not) | select(IN($akeys[])|not) | "[app \($n)]: unknown key: \(.)" ),
+          ( if (.monitor // "") != "" and ((.monitor|ltrimstr("@")) as $r | (.monitor|startswith("@")) and ($mn|index($r)) != null | not) then "[app \($n)]: monitor must be @N, one of the [monitor N] sections" else empty end ),
+          ( if (.timeout // "") != "" and ((.timeout|isnum)|not) then "[app \($n)]: timeout must be a number" else empty end ) ),
+      ( if (.apps|length) == 0 then "the file has no [app NAME] entries" elif (.apps|length) > 500 then "the file has more than 500 apps" else empty end )' <<<"$j"
+  while IFS= read -r app; do
+    name=$(jq -r '._name' <<<"$app")
+    while IFS= read -r pr; do [[ -n $pr ]] && echo "[app $name]: $pr"; done < <(app_problems "$app")
+  done < <(jq -c '.apps[]' <<<"$j")
+}
+
+# Which monitor of this computer takes each [monitor N] of the file. maps = {"N": "description" | "-"}.
+# how: map (chosen), model (the only one of that model), order (same model, by place),
+# position (other model, by place: check it), none (not connected here).
+share_monitor_plan() {  # file_monitors local_monitors maps
+  jq -c -n --argjson fm "$1" --argjson lm "$2" --argjson maps "$3" '
+    def low: ascii_downcase;
+    def ord: ((.order // "") | split("/")[0] | tonumber? // 999);
+    ($lm | sort_by(.x, .y)) as $L | ($fm | sort_by(ord, (.n|tonumber))) as $F
+    | {res: {}, taken: []}
+    | reduce $F[] as $f (.; ($maps[$f.n] // null) as $w
+        | if $w == null then .
+          elif $w == "-" then .res[$f.n] = {to: "", how: "map"}
+          else ([$L[] | select(.description == $w)][0]) as $m
+            | if $m then .res[$f.n] = {to: $m.description, how: "map"} | .taken += [$m.name] else . end end)
+    | . as $s0
+    | reduce ([$F[] | select($s0.res[.n] == null)] | group_by(.model|low))[] as $g (.;
+        . as $st | [$L[] | select((.description|low|contains($g[0].model|low)) and ((.name as $x | $st.taken | index($x)) == null))] as $c
+        | reduce range(0; [($g|length), ($c|length)] | min) as $i (.;
+            .res[$g[$i].n] = {to: $c[$i].description, how: (if ($g|length) == 1 and ($c|length) == 1 then "model" else "order" end)}
+            | .taken += [$c[$i].name]))
+    | . as $s1
+    | [$F[] | select($s1.res[.n] == null)] as $rf | [$L[] | select((.name as $x | $s1.taken | index($x)) == null)] as $rl
+    | (if ($rf|length) > 0 and ($rf|length) == ($rl|length)
+       then reduce range(0; $rf|length) as $i (.; .res[$rf[$i].n] = {to: $rl[$i].description, how: "position"})
+       else . end)
+    | . as $s2 | [$F[] | . + ($s2.res[.n] // {to: "", how: "none"})] | sort_by(.n|tonumber)'
+}
+
+cmd_share_import() {
+  local src="" mode="" yes=0 stdout=0 plan=0 json=0 a k v
+  local maps='{}'
+  while [[ $# -gt 0 ]]; do case $1 in
+    --merge) mode=merge ;; --replace) mode=replace ;; --yes|-y) yes=1 ;; --stdout) stdout=1 ;; --plan) plan=1 ;; --json) json=1 ;;
+    --map) [[ ${2:-} =~ ^([0-9]+)=(.+)$ ]] || die "--map needs N=MONITOR (or N=- to leave it unconnected)"
+           maps=$(jq -c --arg k "${BASH_REMATCH[1]}" --arg v "${BASH_REMATCH[2]}" '.[$k] = $v' <<<"$maps"); shift ;;
+    -*) die "Unknown command: %s" "$1" ;; *) src=$1 ;; esac; shift; done
+  mode=${mode:-merge}
+  [[ -r $src && -f $src ]] || die "Cannot read %s" "$src"
+  [[ -e $CONF && $(readlink -f "$src") == $(readlink -f "$CONF") ]] && die "That is your own configuration file; choose another name."
+  local probs; probs=$(share_problems "$src")
+  if [[ -n $probs ]]; then
+    printf 'snapboot: %s\n' "$(t "%s is not a valid Snapboot file; nothing was changed:" "$src")" >&2
+    printf '%s\n' "$probs" | sed 's/^/  /' >&2; exit 1
+  fi
+  local J; J=$(conf_json "$src")
+  local fm; fm=$(jq -c '[.bad[] | select(._sec == "monitor") | {n: ._name, model, order: (.order // ""), size: (.size // "")}]' <<<"$J")
+  local mons='[]'; if wm_env_soft 2>/dev/null; then mons=$(monitors_json); fi
+  [[ $(jq -r 'type' <<<"$mons" 2>/dev/null) == array ]] || mons='[]'
+  # --map: the monitor of this computer by any part of its description.
+  for k in $(jq -r 'keys[]' <<<"$maps"); do
+    v=$(jq -r --arg k "$k" '.[$k]' <<<"$maps")
+    jq -e --arg k "$k" 'any(.[]; .n == $k)' <<<"$fm" >/dev/null || die "The file has no [monitor %s]" "$k"
+    [[ $v == - ]] && continue
+    a=$(mon_by_desc "$mons" "$v"); [[ -n $a ]] || die "No connected monitor matches \"%s\"" "$v"
+    maps=$(jq -c --arg k "$k" --arg v "$(jq -r '.description' <<<"$a")" '.[$k] = $v' <<<"$maps")
+  done
+  local mplan; mplan=$(share_monitor_plan "$fm" "$mons" "$maps")
+  local cur='{"settings":{},"apps":[],"bad":[]}'
+  if [[ -r $CONF ]]; then cur=$(conf_json) || cur='{"settings":{},"apps":[],"bad":[]}'; fi
+  # Programs that are not on this computer (looked up, never run).
+  local missing='{}' name c p
+  while IFS=$'\x1f' read -r name c; do
+    [[ -z $c ]] && continue
+    p=$(program_missing "$c"); [[ -n $p ]] && missing=$(jq -c --arg n "$name" --arg p "$p" '.[$n] = $p' <<<"$missing")
+  done < <(jq -r '.apps[] | [._name, (.command // "")] | join("\u001f")' <<<"$J")
+  local P; P=$(jq -c -n --argjson j "$J" --argjson cur "$cur" --argjson mp "$mplan" --argjson miss "$missing" --arg mode "$mode" \
+       --arg file "$src" --argjson lm "$mons" '
+    def slugn: ascii_downcase | gsub("[^a-z0-9._-]+"; "-") | gsub("^-+|-+$"; "") | if . == "" then "app" else . end;
+    def same($a; $b): ([$a.command, $a.url, $a.class, $a.title] | map(. // "")) == ([$b.command, $b.url, $b.class, $b.title] | map(. // ""));
+    (reduce $mp[] as $m ({}; .["@" + $m.n] = (if $m.to != "" then $m.to else $m.model end))) as $to
+    | (if $mode == "merge" then $cur.apps else [] end) as $keep
+    | reduce $j.apps[] as $a ({names: [$keep[]._name], apps: []};
+        ($a._name) as $n
+        | if $mode == "merge" and any($keep[]; same(.; $a)) then .apps += [{name: $n, from: $n, skip: true, command: ($a.command // ""), url: ($a.url // ""), missing: ($miss[$n] // "")}]
+          else (if (.names | index($n)) == null then $n
+                else ($n | slugn) as $b | first(range(2; 1000) | "\($b)-\(.)" as $c | select(.names as $x | ($x | index($c)) == null) | $c) end) as $nn
+            | .names += [$nn]
+            | .apps += [{name: $nn, from: $n, skip: false, command: ($a.command // ""), url: ($a.url // ""),
+                         monitor: (if ($a.monitor // "") != "" then $to[$a.monitor] else "" end),
+                         missing: ($miss[$n] // ""),
+                         fields: [ $a | to_entries[] | select(.key|startswith("_")|not)
+                                   | {key, value: (if .key == "monitor" and .value != "" then $to[.value] else .value end)} ]}]
+          end)
+    | {format: 1, file: $file, mode: $mode, monitors: $mp,
+       local: [$lm | sort_by(.x, .y)[] | {name, description}],
+       apps: .apps,
+       settings: ($j.settings | with_entries(select((.key|startswith("_")|not) and (.key|IN("launcher","backend")|not)))
+                  | if (.fallback // "") != "" then .fallback = $to[.fallback] else . end),
+       ignored: [$j.settings | keys[] | select(IN("launcher","backend"))]}')
+  if [[ $plan == 1 && $json == 1 ]]; then printf '%s\n' "$P"; return 0; fi
+  # What the user has to see before anything is saved.
+  local report; report=$(share_report "$P")
+  if [[ $plan == 1 ]]; then printf '%s\n' "$report"; return 0; fi
+  local n_add n_cmd; n_add=$(jq '[.apps[] | select(.skip|not)] | length' <<<"$P"); n_cmd=$(jq '[.apps[] | select((.skip|not) and .command != "")] | length' <<<"$P")
+  local blocks; blocks=$(jq -r '.apps[] | select(.skip|not) | "[app \(.name)]",
+      (if .missing != "" then "# WARNING: \"\(.missing)\" is not installed on this computer; this entry stays off (enabled = no) until it is." else empty end),
+      ( .fields[] | select(.key != "enabled" or .value != "") | select(.key != "enabled") | "\(.key) = \(.value)" ),
+      (if .missing != "" then "enabled = no" else (.fields[] | select(.key == "enabled") | "enabled = \(.value)") end), ""' <<<"$P")
+  if [[ $n_add -eq 0 && $mode == merge && -s $CONF ]]; then
+    [[ $stdout == 1 ]] && { printf '%s\n' "$report" >&2; cat "$CONF"; return 0; }
+    printf '%s\n' "$report"; t "Nothing new to import; nothing was changed.\n"; return 0
+  fi
+  local text
+  if [[ $mode == merge && -s $CONF ]]; then
+    text=$(cat "$CONF"); text=${text%$'\n'}
+    [[ $n_add -gt 0 ]] && text+=$'\n\n'"# Imported from $(basename "$src") on $(date '+%F %T')"$'\n'"${blocks%$'\n'}"
+  else
+    local CJ=$cur
+    text="# Snapboot configuration, imported from $(basename "$src") on $(date '+%F %T')."$'\n'
+    text+="# \"snapboot example\" shows every option."$'\n\n'"[settings]"$'\n'
+    text+=$(jq -r '.settings | to_entries[] | "\(.key) = \(.value)"' <<<"$P")$'\n'
+    text+="backend = $(setting backend auto)"$'\n'"launcher = $(setting launcher "uwsm-app --")"$'\n\n'"${blocks%$'\n'}"
+  fi
+  if [[ $stdout == 1 ]]; then printf '%s\n' "$report" >&2; printf '%s\n' "$text"; return 0; fi
+  printf '%s\n' "$report"
+  if [[ $n_cmd -gt 0 && $yes != 1 ]]; then
+    if [[ -t 0 ]]; then
+      local ans; read -r -p "$(t "Add them? [y/N] ")" ans || ans=""
+      [[ $ans =~ ^[yYsS] ]] || { t "Nothing was changed.\n"; return 1; }
+    else die "Nothing was changed: read the commands above and run it again with --yes to add them."; fi
+  fi
+  mkdir -p "$(dirname "$CONF")"; backup_file "$CONF"
+  printf '%s\n' "$text" >"$CONF.tmp.$$" && mv -f "$CONF.tmp.$$" "$CONF" || { rm -f "$CONF.tmp.$$"; die "Cannot write %s" "$CONF"; }
+  t "Imported %d app(s) into %s\n" "$n_add" "$CONF"
+  [[ -n $(jq -r '.apps[] | select(.missing != "" and (.skip|not)) | .name' <<<"$P") ]] && t "Entries whose program is not installed stay off until you install it.\n"
+  return 0
+}
+
+# The plan in words: monitors, the commands that will be added, what is skipped.
+share_report() {
+  local P=$1 l
+  if [[ $(jq -r '.mode' <<<"$P") == merge ]]; then t "Import %s (added to your apps)\n" "$(jq -r '.file' <<<"$P")"
+  else t "Import %s (it replaces your apps)\n" "$(jq -r '.file' <<<"$P")"; fi
+  jq -e '.monitors | length > 0' <<<"$P" >/dev/null && t "Monitors:\n"
+  while IFS=$'\x1f' read -r n model order to how; do
+    l="  @$n $model${order:+ ($order)} → "
+    case $how in
+      none) l+=$(t "not connected here: kept as \"%s\"; its apps go to the fallback monitor" "$model") ;;
+      position) l+="$to  $(t "(by place, check it; choose another with --map %s=MONITOR)" "$n")" ;;
+      order) l+="$to  $(t "(same model, by place)")" ;;
+      map) l+="${to:-$(t "not connected here")}" ;;
+      *) l+="$to" ;;
+    esac
+    printf '%s\n' "$l"
+  done < <(jq -r '.monitors[] | [.n, .model, .order, .to, .how] | join("\u001f")' <<<"$P")
+  if jq -e '[.apps[] | select((.skip|not) and .command != "")] | length > 0' <<<"$P" >/dev/null; then
+    t "These commands will be added. Snapboot runs them at every login; nothing runs now:\n"
+    jq -r '.apps[] | select((.skip|not) and .command != "") | [.name, .command, .url, .missing] | join("\u001f")' <<<"$P" |
+    while IFS=$'\x1f' read -r n c u m; do
+      printf '  %s %s: %s%s\n' "$([[ -n $m ]] && echo '!' || echo '-')" "$n" "$c" "${u:+ $u}"
+      [[ -n $m ]] && printf '      %s\n' "$(t "\"%s\" is not installed here: the entry is added turned off" "$m")"
+    done
+  else t "No commands will be added (the entries only place windows).\n"; fi
+  l=$(jq -r '[.apps[] | select(.skip) | .from] | join(", ")' <<<"$P"); [[ -n $l ]] && t "Already in your configuration (skipped): %s\n" "$l"
+  l=$(jq -r '[.apps[] | select((.skip|not) and .name != .from) | "\(.from) → \(.name)"] | join(", ")' <<<"$P"); [[ -n $l ]] && t "Renamed (the name was taken): %s\n" "$l"
+  l=$(jq -r '.ignored | join(", ")' <<<"$P"); [[ -n $l ]] && t "Not imported (this computer keeps its own): %s\n" "$l"
+  return 0
+}
+
+# -------------------------------------------------------------------- apply ---
+declare -A CLAIMED=()
+
+matching() {  # class_rx title_rx → addresses of live windows (sorted)
+  clients_json | jq -r --arg c "$1" --arg t "$2" '.[] | select((.mapped // true) and (.class|test($c)) and ($t=="" or (.title|test($t)))) | .address' | sort
+}
+unclaimed() { local a; while IFS= read -r a; do [[ -n $a && -z ${CLAIMED[$a]:-} ]] && echo "$a"; done; }
+
+fld() { jq -r --arg k "$1" --arg d "${2:-}" '.[$k] // $d' <<<"$APP"; }
+# Open one entry and place its window. Echoes one status line.
+apply_app() {
+  local app=$1 name cmd cls title monitor desk mode geom single place tmo en
+  APP=$app; local f=fld
+  local url
+  name=$($f _name); cmd=$($f command); cls=$($f class); title=$($f title); monitor=$($f monitor); url=$($f url)
+  desk=$($f desktop); mode=$($f mode tile); geom=$($f geometry); single=$($f single no); place=$($f place yes)
+  tmo=$($f timeout "$(setting timeout 30)"); en=$($f enabled yes)
+  [[ $en == no ]] && { say "[$name] disabled, skipped"; return; }
+  local pr; pr=$(app_problems "$app"); [[ -n $pr ]] && { say "[$name] invalid entry, skipped: ${pr//$'\n'/; }"; return; }
+  bare_browser "$cls" "$cmd" "$url" && say "[$name] $(no_page_note)"
+
+  # A browser window opens on its page: the URL goes after the command (--new-window ...).
+  [[ -n $url && -n $cmd ]] && cmd+=" $(printf '%q' "$url")"
+  if [[ -n $url ]]; then
+    local bc rs; bc=$(class_name "$cls"); rs=$(browser_restores "$bc")
+    [[ -n $rs ]] && say "[$name] $(restore_warning "$bc" "$rs")"
+  fi
+  local launcher; launcher=$(setting launcher "uwsm-app --")
+  [[ -z $launcher || $launcher == "uwsm-app --" && -z $(command -v uwsm-app) ]] && launcher=""
+  local before win="" adopted=""
+  before=$(matching "$cls" "$title")
+  # Already open and single: use it instead of starting it again.
+  if [[ -n $cls && $single == yes ]]; then win=$(echo "$before" | unclaimed | head -1); [[ -n $win ]] && adopted=1; fi
+
+  if [[ -z $win && -n $cmd ]]; then
+    if [[ ${DRY:-0} == 1 ]]; then printf '[%s] start: %s%s\n' "$name" "${launcher:+$launcher }" "$cmd"
+    else
+      say "[$name] start: $cmd"
+      # shellcheck disable=SC2086
+      setsid $launcher bash -c "$cmd" >/dev/null 2>&1 </dev/null 9>&- &
+    fi
+  elif [[ -z $win && -z $cmd && ${DRY:-0} == 1 ]]; then printf '[%s] no command: only places a matching window\n' "$name"; fi
+
+  if [[ $place == no ]]; then [[ ${DRY:-0} == 1 ]] && echo "    (place = no: its own rules place the window)"; return; fi
+  [[ -z $cls ]] && return
+
+  local mons mon fb="" t0 i amb
+  mons=$(monitors_json); mon=$(mon_by_desc "$mons" "$monitor")
+  if [[ -z $mon ]]; then
+    mon=$(fallback_monitor "$mons"); fb=$(jq -r '.description' <<<"$mon")
+    say "[$name] monitor \"$monitor\" is not connected; using \"$fb\""
+  fi
+  [[ -z $mon ]] && { say "[$name] no monitor available, window not placed"; return; }
+  [[ -z $fb ]] && { amb=$(mon_ambiguity "$mons" "$monitor"); [[ -n $amb ]] && say "[$name] $amb"; }
+
+  if [[ ${DRY:-0} == 1 ]]; then
+    [[ -n $adopted ]] && printf '[%s] already open: would reuse window %s\n' "$name" "$win"
+    wm_place "${win:-NEW-WINDOW}" "$mon" "$desk" "$mode" "$geom"
+    echo "    -> monitor $(jq -r '.name' <<<"$mon") (desktop $desk = workspace $(wm_desktop_id "$mon" "$desk")), $mode${geom:+, geometry $geom %}"
+    return
+  fi
+
+  # Wait for the window: a new one (not in $before), or an unclaimed existing one when
+  # there is no command to start.
+  if [[ -z $win ]]; then
+    local n=$(( tmo * 2 ))
+    for ((i = 0; i < n; i++)); do
+      if [[ -n $cmd ]]; then win=$(comm -13 <(echo "$before") <(matching "$cls" "$title") | unclaimed | head -1)
+      else win=$(matching "$cls" "$title" | unclaimed | head -1); fi
+      [[ -n $win ]] && break; sleep 0.5
+    done
+    # Single-instance app that was already running: its only window is the one to use.
+    if [[ -z $win && -n $cmd ]]; then
+      local only; only=$(matching "$cls" "$title" | unclaimed)
+      [[ $(echo "$only" | grep -c .) -eq 1 ]] && { win=$only; adopted=1; }
+    fi
+  fi
+  if [[ -z $win ]]; then say "[$name] no window after ${tmo}s, skipped"; return; fi
+  CLAIMED[$win]=1
+  local prev="" ws; prev=$(active_addr)
+  wm_place "$win" "$mon" "$desk" "$mode" "$geom"; ws=$PLACED_WS
+  [[ $(setting restore_focus yes) == yes && -n $prev && $prev != "$win" ]] && wm_focus "$prev"
+  say "[$name] ok: ${adopted:+reused window }$win -> $(jq -r '.name' <<<"$mon") workspace $ws ($mode)${fb:+, fallback monitor}"
+}
+
+# "apply --dry-run --json": the same plan as the text dry run, one object per app, for a
+# program (the configurator) to show. Nothing is opened or moved.
+apply_plan_json() {
+  local only=$1 app out name idx=0 objs=() st msgs start mon desk ws mode geom line
+  while IFS= read -r -u3 app; do
+    name=$(jq -r '._name' <<<"$app"); [[ -n $only && $name != "$only" ]] && continue
+    idx=$((idx+1)); out=$(apply_app "$app" 2>&1); st=ready; start=""; mon=""; desk=""; ws=""; mode=""; geom=""; msgs=()
+    while IFS= read -r line; do
+      case $line in
+        "[$name] disabled"*) st=disabled ;;
+        "[$name] invalid entry"*) st=error; msgs+=("${line#"[$name] "}") ;;
+        "[$name] start: "*) start=${line#"[$name] start: "} ;;
+        "[$name] already open"*) [[ $st == ready ]] && st=reused ;;
+        "[$name] no command"*|*"place = no"*) ;;
+        "[$name] "*) [[ $st == ready || $st == reused ]] && st=warning; msgs+=("${line#"[$name] "}") ;;
+        *"-> monitor "*) mon=${line#*-> monitor }; mon=${mon%% *}
+          desk=$(sed -nE 's/.*\(desktop ([0-9]+) = workspace ([0-9]+)\).*/\1/p' <<<"$line"); ws=$(sed -nE 's/.*workspace ([0-9]+)\).*/\1/p' <<<"$line")
+          mode=$(sed -nE 's/.*\), ([a-z]+).*/\1/p' <<<"$line"); geom=$(sed -nE 's/.*geometry ([0-9. ]+) %.*/\1/p' <<<"$line") ;;
+      esac
+    done <<<"$out"
+    objs+=("$(jq -n -c --argjson i "$idx" --arg name "$name" --arg st "$st" --arg start "$start" --arg mon "$mon" --arg desk "$desk" --arg ws "$ws" \
+      --arg mode "$mode" --arg geom "$geom" --args '{index:$i,name:$name,status:$st,start:$start,monitor:$mon,desktop:$desk,workspace:$ws,mode:$mode,geometry:$geom,messages:$ARGS.positional}' "${msgs[@]}")")
+  done 3< <(jq -c '.apps[]' <<<"$CJ")
+  [[ -n $only && $idx -eq 0 ]] && die "No such entry: %s" "$only"
+  printf '%s\n' "${objs[@]}" | jq -s -c --argjson p "$(validate_conf | jq -R . | jq -s -c .)" \
+    '{dry_run:true, problems:$p, summary:{apps:length, ready:(map(select(.status=="ready"))|length), reused:(map(select(.status=="reused"))|length),
+      warnings:(map(select(.status=="warning"))|length), disabled:(map(select(.status=="disabled"))|length), errors:(map(select(.status=="error"))|length)}, apps:.}'
+}
+
+cmd_apply() {
+  DRY=0; local only="" lock json=0
+  while [[ $# -gt 0 ]]; do case $1 in --dry-run|-n) DRY=1 ;; --json) json=1 ;; --only) only=$2; shift ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
+  [[ $json == 1 && $DRY == 0 ]] && die "Unknown command: %s" "--json (only with --dry-run)"
+  wm_env; load_conf
+  [[ $json == 1 ]] && { apply_plan_json "$only"; return; }
+  local problems; problems=$(validate_conf); if [[ -n $problems ]]; then printf '%s\n' "$problems" >&2; fi
+  if [[ $DRY == 0 ]]; then
+    exec 9>"${XDG_RUNTIME_DIR:-/tmp}/snapboot.lock"; flock -n 9 || die "Another snapboot is already running."
+    log "== apply start (config $CONF)"
+    [[ -z $only ]] && sleep "$(setting startup_delay 3)"
+  else echo "# snapboot dry run: nothing is opened or moved"; fi
+  local app n=0 first; first=$([[ $DRY == 0 ]] && active_addr)
+  while IFS= read -r -u3 app; do
+    [[ -n $only && $(jq -r '._name' <<<"$app") != "$only" ]] && continue
+    apply_app "$app"; n=$((n+1))
+  done 3< <(jq -c '.apps[]' <<<"$CJ")
+  [[ -n $only && $n -eq 0 ]] && die "No such entry: %s" "$only"
+  if [[ $DRY == 0 ]]; then
+    # Apps that place themselves (place = no) may take the focus when they open.
+    [[ $(setting restore_focus yes) == yes && -n $first && $(active_addr) != "$first" ]] && wm_focus "$first"
+    log "== apply end"
+  fi
+  return 0
+}
+
+# ------------------------------------------------------- install / uninstall ---
+snapboot_bin() {
+  if (( BUNDLED )); then printf '%s\n' "$SELF"
+  else command -v snapboot || printf '%s\n' "$SELF"; fi
+}
+cmd_install() {
+  [[ ${1:-} == --bar ]] && { bar_install; return; }
+  [[ $# -eq 0 ]] || die "Unknown command: %s" "$1"
+  backend_load nodetect || die "%s" "$BACKEND_ERR"
+  wm_autostart_install "$(snapboot_bin)"
+}
+cmd_uninstall() {
+  [[ ${1:-} == --bar ]] && { bar_uninstall; return; }
+  [[ $# -eq 0 ]] || die "Unknown command: %s" "$1"
+  backend_load nodetect || die "%s" "$BACKEND_ERR"; wm_autostart_uninstall
+}
+
+# ------------------------------------------------------------- bar icon ---
+# An icon in the bar that opens "snapboot menu --gui" with one click; nothing keeps
+# running. Omarchy 4.x has its own shell, whose bar takes plugins: a small widget is copied
+# to ~/.config/omarchy/plugins/ and enabled. Older Omarchy uses Waybar: two tagged lines
+# are added to ~/.config/waybar/config.jsonc. SNAPBOOT_BAR=shell|waybar forces one.
+BAR_ID=snapboot.menu
+BAR_TAG='// snapboot'
+bar_plugin_src() {
+  local d
+  for d in "${SNAPBOOT_BAR_PLUGIN:-}" "$SELF_DIR/../omarchy-plugin" "$SELF_DIR/../share/snapboot/omarchy-plugin" \
+           "${XDG_DATA_HOME:-$HOME/.local/share}/snapboot/omarchy-plugin" /usr/local/share/snapboot/omarchy-plugin /usr/share/snapboot/omarchy-plugin; do
+    [[ -n $d && -r $d/manifest.json && -r $d/BarWidget.qml ]] && { echo "$d"; return 0; }
+  done
+  return 1
+}
+bar_kind() {
+  case ${SNAPBOOT_BAR:-} in shell|waybar) echo "$SNAPBOOT_BAR"; return ;; esac
+  if command -v omarchy-shell >/dev/null 2>&1; then echo shell
+  elif [[ -e $XCONF/waybar/config.jsonc ]]; then echo waybar
+  fi
+}
+bar_shell_dir() { echo "$XCONF/omarchy/plugins/$BAR_ID"; }
+bar_install() {
+  (( BUNDLED )) && die "Manage this icon in Omarchy plugins."
+  local kind; kind=$(bar_kind)
+  case $kind in
+    shell) bar_shell_install ;;
+    waybar) bar_waybar_install ;;
+    *) die "No supported bar found (needs the Omarchy shell or Waybar)." ;;
+  esac
+}
+bar_uninstall() {
+  (( BUNDLED )) && die "Manage this icon in Omarchy plugins."
+  case $(bar_kind) in
+    shell) bar_shell_uninstall ;;
+    waybar) bar_waybar_uninstall ;;
+    *) t "Nothing to uninstall: no supported bar found.\n" ;;
+  esac
+}
+bar_shell_install() {
+  local src dir bin; src=$(bar_plugin_src) || die "The bar plugin files are missing from this installation."
+  dir=$(bar_shell_dir); bin=$(snapboot_bin)
+  mkdir -p "$dir"
+  install -m 644 "$src/manifest.json" "$dir/manifest.json"
+  # The widget runs the snapboot that installed it, by its full path.
+  [[ $bin =~ ^[A-Za-z0-9_./+@:~-]+$ ]] || die "The path %s has characters the bar widget cannot hold." "$bin"
+  local qml; qml=$(<"$src/BarWidget.qml"); printf '%s\n' "${qml//@SNAPBOOT@/$bin}" >"$dir/BarWidget.qml"
+  t "Bar icon installed in %s\n" "$dir"
+  if command -v omarchy-shell >/dev/null 2>&1 && omarchy-shell -q shell ping >/dev/null 2>&1; then
+    omarchy-shell -q shell rescanPlugins >/dev/null 2>&1
+    if omarchy-plugin-enable "$BAR_ID" >/dev/null 2>&1; then t "Bar icon enabled.\n"
+    else t "Could not enable it from here: run  omarchy-plugin-enable %s\n" "$BAR_ID"; fi
+  else t "The Omarchy shell is not running: log in again, or run  omarchy-plugin-enable %s\n" "$BAR_ID"; fi
+}
+bar_shell_uninstall() {
+  local dir; dir=$(bar_shell_dir)
+  if [[ -d $dir ]] && grep -q "\"$BAR_ID\"" "$dir/manifest.json" 2>/dev/null; then
+    command -v omarchy-plugin-disable >/dev/null 2>&1 && omarchy-plugin-disable "$BAR_ID" >/dev/null 2>&1
+    rm -rf "$dir"
+    command -v omarchy-shell >/dev/null 2>&1 && omarchy-shell -q shell rescanPlugins >/dev/null 2>&1
+    t "Bar icon removed from %s\n" "$dir"
+  else t "Nothing to uninstall in %s\n" "$dir"; fi
+}
+bar_waybar_conf() { echo "$XCONF/waybar/config.jsonc"; }
+bar_waybar_restart() {
+  if command -v omarchy-restart-waybar >/dev/null 2>&1; then omarchy-restart-waybar >/dev/null 2>&1
+  elif command -v pkill >/dev/null 2>&1; then pkill -x -SIGUSR2 waybar 2>/dev/null; fi
+  return 0
+}
+bar_waybar_install() {
+  local f; f=$(bar_waybar_conf)
+  [[ -w $f ]] || die "Cannot edit %s: it does not exist or is not writable." "$f"
+  if grep -qF -- "$BAR_TAG" "$f"; then t "Already installed in %s\n" "$f"; return 0; fi
+  # Edit only a file of the usual shape: one "{" line first, and one "modules-right": [ line.
+  local first rights; first=$(grep -m1 -v -E '^[[:space:]]*(//.*)?$' "$f")
+  rights=$(grep -c -E '^[[:space:]]*"modules-right"[[:space:]]*:[[:space:]]*\[[[:space:]]*(//.*)?$' "$f")
+  if [[ ! $first =~ ^[[:space:]]*\{[[:space:]]*(//.*)?$ || $rights -ne 1 ]] || grep -q '"custom/snapboot"' "$f"; then
+    die "%s has a layout I cannot edit safely; nothing was changed. Add a custom module that runs: %s menu --gui" "$f" "$(snapboot_bin)"
+  fi
+  backup_file "$f"
+  local bin; bin=$(snapboot_bin)
+  awk -v tag="$BAR_TAG" -v bin="$bin" '
+    function esc(x) { gsub(/\\/, "\\\\", x); gsub(/"/, "\\\"", x); return x }
+    !top && !/^[[:space:]]*(\/\/.*)?$/ { print; top=1
+      printf "  \"custom/snapboot\": { \"format\": \"󰕮\", \"tooltip-format\": \"Snapboot\", \"on-click\": \"%s menu --gui\" }, %s\n", esc(bin), tag; next }
+    /^[[:space:]]*"modules-right"[[:space:]]*:[[:space:]]*\[[[:space:]]*(\/\/.*)?$/ && !done { print; print "    \"custom/snapboot\", " tag; done=1; next }
+    { print }' "$f" >"$f.snapboot.tmp" && mv -f "$f.snapboot.tmp" "$f"
+  t "Bar icon added to %s\n" "$f"
+  bar_waybar_restart
+}
+bar_waybar_uninstall() {
+  local f; f=$(bar_waybar_conf)
+  if [[ -f $f ]] && grep -qF -- "$BAR_TAG" "$f"; then
+    backup_file "$f"
+    grep -vF -- "$BAR_TAG" "$f" >"$f.snapboot.tmp" && mv -f "$f.snapboot.tmp" "$f"
+    t "Bar icon removed from %s\n" "$f"; bar_waybar_restart
+  else t "Nothing to uninstall in %s\n" "$f"; fi
+}
+
+bar_installed() {
+  case $(bar_kind) in
+    shell) [[ -f $(bar_shell_dir)/manifest.json ]] && grep -q "\"$BAR_ID\"" "$(bar_shell_dir)/manifest.json" ;;
+    waybar) [[ -f $(bar_waybar_conf) ]] && grep -qF -- "$BAR_TAG" "$(bar_waybar_conf)" ;;
+    *) return 1 ;;
+  esac
+}
+autostart_installed() { backend_load nodetect >/dev/null 2>&1 && wm_autostart_installed; }
+
+# ------------------------------------------------------------------- status ---
+# What is set up for this user: config, login line, bar icon, configurator.
+cmd_status() {
+  local json=0; [[ ${1:-} == --json ]] && { json=1; shift; }
+  [[ $# -eq 0 ]] || die "Unknown command: %s" "$1"
+  local exists=false apps=0 enabled=0 auto=false afile="" kind bar=false ui uipath
+  if [[ -r $CONF ]]; then
+    exists=true
+    apps=$(conf_json 2>/dev/null | jq '.apps|length' 2>/dev/null) || apps=0
+    enabled=$(conf_json 2>/dev/null | jq '[.apps[]|select((.enabled // "yes"|ascii_downcase) != "no")]|length' 2>/dev/null) || enabled=0
+  fi
+  if backend_load nodetect >/dev/null 2>&1; then afile=$(wm_autostart_file); wm_autostart_installed && auto=true; fi
+  if (( BUNDLED )); then kind=catalog; bar=true
+  else kind=$(bar_kind); bar_installed && bar=true; fi
+  uipath=$(cmd_ui_path) || true; ui=false; [[ -n $uipath ]] && ui=true
+  if [[ $json == 1 ]]; then
+    jq -n --arg v "$VERSION" --arg c "$CONF" --argjson e "$exists" --argjson a "${apps:-0}" --argjson n "${enabled:-0}" \
+      --argjson au "$auto" --arg af "$afile" --arg bk "$kind" --argjson b "$bar" --argjson u "$ui" --arg up "$uipath" \
+      '{version:$v, config:{path:$c, exists:$e, apps:$a, enabled:$n}, autostart:{installed:$au, file:$af},
+        bar:{kind:(if $bk=="" then null else $bk end), installed:$b}, ui:{installed:$u, path:(if $up=="" then null else $up end)}}'
+    return 0
+  fi
+  local yes no; yes=$(t "yes"); no=$(t "no")
+  t "Config: %s (%s)\n" "$CONF" "$([[ $exists == true ]] && t "%d apps, %d enabled" "$apps" "$enabled" || t "not created yet")"
+  t "Start at login: %s\n" "$([[ $auto == true ]] && echo "$yes" || echo "$no")"
+  t "Bar icon: %s\n" "$([[ $bar == true ]] && echo "$yes" || echo "$no")"
+  t "Configurator: %s\n" "$([[ $ui == true ]] && echo "$yes" || echo "$no")"
+}
+
+# ----------------------------------------------------------------- GUI menu ---
+# No terminal: a picker (Omarchy's own menu, or walker) and desktop notifications.
+gui_pick() {  # PROMPT OPTION... -> chosen label on stdout, status 1 on cancel
+  local prompt=$1; shift
+  if [[ -n ${SNAPBOOT_PICKER:-} ]]; then "$SNAPBOOT_PICKER" "$prompt" "$@"
+  elif command -v omarchy-menu-select >/dev/null 2>&1; then omarchy-menu-select "$prompt" "$@"
+  elif command -v walker >/dev/null 2>&1; then printf '%s\n' "$@" | walker --dmenu -p "$prompt"
+  else die "No menu program found (needs omarchy-menu-select or walker)."; fi
+}
+gui_notify() {
+  if [[ -n ${SNAPBOOT_NOTIFY:-} ]]; then "$SNAPBOOT_NOTIFY" "$1"
+  elif command -v notify-send >/dev/null 2>&1; then notify-send -a Snapboot Snapboot "$1"
+  else printf '%s\n' "$1" >&2; fi
+}
+gui_edit() {
+  if command -v omarchy-launch-editor >/dev/null 2>&1; then omarchy-launch-editor "$1" >/dev/null 2>&1 &
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$1" >/dev/null 2>&1 &
+  else gui_notify "$(t "No editor found. The file is %s" "$1")"; fi
+}
+# Run a command in a subshell (so die() cannot close the menu) and tell the result.
+gui_quiet() { "$@" >/dev/null; }
+gui_run() {  # OK_TEXT command args...
+  local ok=$1 out rc; shift
+  out=$("$@" 2>&1) && rc=0 || rc=$?
+  out=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | sed '/^$/d' | tail -n 3)
+  if [[ $rc -eq 0 ]]; then gui_notify "${out:-$ok}"; else gui_notify "$(t "Failed: %s" "${out:-exit $rc}")"; fi
+}
+gui_dry() {
+  local out rc=0 n_start n_place
+  out=$( (cmd_apply --dry-run) 2>&1) || rc=$?
+  if [[ $rc -ne 0 ]]; then gui_notify "$(t "Failed: %s" "$(tail -n 2 <<<"$out")")"; return; fi
+  mkdir -p "$STATE_DIR" 2>/dev/null; { printf '%s dry run\n' "$(date '+%F %T')"; sed 's/^/    /' <<<"$out"; } >>"$LOG"
+  n_start=$(grep -c '\] start:' <<<"$out" || true); n_place=$(grep -c -- '->' <<<"$out" || true)
+  gui_notify "$(t "Dry run: %d app(s) would start, %d window(s) placed. Nothing was opened. Details: View log." "$n_start" "$n_place")"
+}
+cmd_menu_gui() {
+  local o_cap o_dry o_apply o_add o_rm o_edit o_log o_ui o_auto o_yes o_no sel s names
+  o_cap=$(t "Capture current screen"); o_dry=$(t "Dry run (open nothing)"); o_apply=$(t "Apply now")
+  o_add=$(t "Add active window"); o_rm=$(t "Remove app"); o_edit=$(t "Edit configuration"); o_log=$(t "View log")
+  o_ui=$(t "Open the configurator")
+  if autostart_installed; then o_auto=$(t "Start at login: yes"); else o_auto=$(t "Start at login: no"); fi
+  o_yes=$(t "Yes, replace it"); o_no=$(t "No")
+  [[ -e $CONF ]] || cmd_init >/dev/null 2>&1 || true
+  sel=$(gui_pick "Snapboot" "$o_ui" "$o_auto" "$o_cap" "$o_dry" "$o_apply" "$o_add" "$o_rm" "$o_edit" "$o_log") || return 0
+  case $sel in
+    "$o_cap")
+      s=$(gui_pick "$(t "Replace the configuration with what is on screen now? (a backup is kept)")" "$o_yes" "$o_no") || return 0
+      [[ $s == "$o_yes" ]] || return 0
+      # Launched from a bar or key binding there is no terminal to leave out.
+      gui_run "$(t "Captured.")" cmd_capture ;;
+    "$o_ui")
+      if (cmd_ui_path >/dev/null 2>&1); then setsid -f "$(snapboot_bin)" ui >/dev/null 2>&1 </dev/null
+      else gui_notify "$(t "The configurator is not installed. It needs python-gobject, gtk4 and libadwaita.")"; fi ;;
+    "$o_auto")
+      # Only errors (stderr) replace the short text in the notification.
+      if autostart_installed; then gui_run "$(t "Snapboot will not start at login.")" gui_quiet cmd_uninstall
+      else gui_run "$(t "Snapboot will start at login.")" gui_quiet cmd_install; fi ;;
+    "$o_dry") gui_dry ;;
+    "$o_apply") gui_run "$(t "Applied.")" cmd_apply ;;
+    "$o_add") gui_run "$(t "Added.")" cmd_add ;;
+    "$o_rm")
+      names=$(conf_json 2>/dev/null | jq -r '.apps[]._name') || names=""
+      [[ -z $names ]] && { gui_notify "$(t "No entries yet.")"; return 0; }
+      # shellcheck disable=SC2086
+      s=$(gui_pick "$(t "Entry to remove")" $names) || return 0
+      [[ -n $s ]] && gui_run "$(t "Removed.")" cmd_remove "$s" ;;
+    "$o_edit") gui_edit "$CONF" ;;
+    "$o_log") [[ -f $LOG ]] || { gui_notify "$(t "The log is empty.")"; return 0; }; gui_edit "$LOG" ;;
+  esac
+  return 0
+}
+
+# --------------------------------------------------------------------- menu ---
+cmd_menu() {
+  case ${1:-} in --gui) cmd_menu_gui; return ;; "") ;; *) die "Unknown command: %s" "$1" ;; esac
+  command -v gum >/dev/null 2>&1 || die "gum is not installed (it ships with Omarchy)."
+  [[ -e $CONF ]] || cmd_init >/dev/null
+  local sel names
+  while :; do
+    sel=$(gum choose --header "$(t "Snapboot menu")" "$(t "Show the list")" "$(t "Add the focused window")" "$(t "Remove an entry")" \
+          "$(t "Try one app")" "$(t "Preview everything (dry run)")" "$(t "Quit")") || return 0
+    names=$(conf_json 2>/dev/null | jq -r '.apps[]._name')
+    case $sel in
+      "$(t "Show the list")") cmd_list 2>&1 | gum pager ;;
+      "$(t "Add the focused window")")
+        local s; for s in 5 4 3 2 1; do gum style --foreground 212 "$(t "Focus the window you want to add. Capturing in %d s…" "$s")" | head -1; sleep 1; done
+        cmd_add 2>&1 | gum pager ;;
+      "$(t "Remove an entry")") [[ -z $names ]] && { t "No entries yet."; echo; continue; }
+        s=$(gum choose --header "$(t "Entry to remove")" $names) && cmd_remove "$s" ;;
+      "$(t "Try one app")") [[ -z $names ]] && { t "No entries yet."; echo; continue; }
+        s=$(gum choose --header "$(t "App to try")" $names) && cmd_apply --only "$s" 2>&1 | gum pager ;;
+      "$(t "Preview everything (dry run)")") cmd_apply --dry-run 2>&1 | gum pager ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+# The visual configurator is a separate program (needs Python, GTK 4 and libadwaita).
+cmd_ui_path() {
+  local ui="" d
+  if (( BUNDLED )); then
+    [[ -x $SELF_DIR/snapboot-ui ]] && printf '%s\n' "$SELF_DIR/snapboot-ui"
+    return
+  fi
+  if [[ -n ${SNAPBOOT_UI_BIN+x} ]]; then [[ -x ${SNAPBOOT_UI_BIN:-} ]] && printf '%s\n' "$SNAPBOOT_UI_BIN"; return; fi
+  for d in "$SELF_DIR" "$(dirname "$SELF")"; do [[ -x $d/snapboot-ui ]] && { ui=$d/snapboot-ui; break; }; done
+  [[ -z $ui ]] && ui=$(command -v snapboot-ui) || true
+  [[ -n $ui ]] && printf '%s\n' "$ui"
+}
+cmd_ui() {
+  local ui menu=0
+  [[ ${1:-} == --or-menu ]] && { menu=1; shift; }
+  ui=$(cmd_ui_path) || true
+  # The launcher entry uses --or-menu: without the configurator it opens the bar menu.
+  [[ -z $ui && $menu == 1 ]] && { cmd_menu_gui; return; }
+  [[ -n $ui ]] || die "snapboot-ui is not installed (it needs python-gobject, gtk4 and libadwaita)."
+  SNAPBOOT_BIN=$(snapboot_bin) exec "$ui" "$@"
+}
+# Asked by snapboot-ui just before it opens its window, whichever way it was started: the
+# backend makes that window float, centred, so it never takes a tile and moves the windows
+# a capture is about to read. Prints the size it chose (WxH), or nothing when there is no
+# session or the backend has no wm_ui_window. Never fails.
+cmd_ui_window() {
+  wm_env_soft 2>/dev/null || return 0
+  declare -F wm_ui_window >/dev/null || return 0
+  wm_ui_window "$UI_CLASS" "${1:-}" || true
+}
+
+usage() {
+  cat <<EOF
+snapboot $VERSION - open your apps at login and place each window.
+
+  snapboot capture [--stdout] [--output FILE] [--skip-class REGEX] [--keep-self] [--merge]
+                                  save the current layout as the configuration
+                                  (the window it is run from is left out; --keep-self keeps it;
+                                   --merge updates existing entries and adds new ones, deletes nothing)
+  snapboot apply [--dry-run [--json]] [--only NAME]
+                                  open the apps and place them (run at login)
+  snapboot add [--delay SECONDS | --previous [--keep-self]]
+                                  add the focused window to the configuration
+  snapboot remove NAME            remove an entry
+  snapboot list                   show the entries
+  snapboot export FILE [--keep-urls]
+                                  save the configuration in a file to share (- = print it);
+                                  monitors go by model and place, URLs are left out unless --keep-urls
+  snapboot import FILE [--merge|--replace] [--map N=MONITOR] [--plan [--json]] [--yes] [--stdout]
+                                  add the apps of a shared file (--merge, the default) or take its
+                                  apps instead of yours (--replace); shows the commands first and
+                                  asks; runs nothing. --map 2=Example: monitor @2 of the file is the local "Example…" one
+  snapboot import [ESCRITORIOS-FILE] [--stdout]
+                                  convert Omarchy's escritorios.conf
+  snapboot menu [--gui]           interactive menu (gum); --gui: no terminal, for a bar icon or key
+  snapboot ui [--or-menu]         visual configurator (separate program, GTK 4);
+                                  --or-menu: open the GUI menu when it is not installed
+  snapboot status [--json]        what is set up: configuration, login start, bar icon, configurator
+  snapboot monitors               print the connected monitors as JSON
+  snapboot init                   create an example configuration
+  snapboot install | uninstall    add / remove the login autostart line (Hyprland: ~/.config/hypr/autostart.lua)
+  snapboot install | uninstall --bar
+                                  add / remove the bar icon that opens the GUI menu
+
+Configuration: $CONF
+Log:           $LOG
+EOF
+}
+
+main() {
+  local c=${1:-help}; [[ $# -gt 0 ]] && shift
+  case $c in
+    capture) cmd_capture "$@" ;;
+    apply) cmd_apply "$@" ;;
+    add) cmd_add "$@" ;;
+    remove|rm) cmd_remove "$@" ;;
+    list|ls) cmd_list ;;
+    monitors) wm_env; monitors_json ;;
+    ui) cmd_ui "$@" ;;
+    ui-window) cmd_ui_window "$@" ;;   # internal, for snapboot-ui
+    status) cmd_status "$@" ;;
+    import) a=""; for x in "$@"; do case $x in --merge|--replace|--map|--yes|-y|--plan|--json) a=1 ;; -*) ;; *) [[ -r $x ]] && is_share_file "$x" && a=1 ;; esac; done
+            if [[ -n $a ]]; then cmd_share_import "$@"; else cmd_import "$@"; fi ;;
+    export) cmd_export "$@" ;;
+    menu) cmd_menu "$@" ;;
+    init) cmd_init ;;
+    example) example_conf ;;
+    check) load_conf; check_browsers >&2; p=$(validate_conf); p+=$(check_monitors)
+           [[ -n $p ]] && { printf '%s\n' "$p" | sed '/^$/d' >&2; exit 1; }; echo ok ;;
+    install) cmd_install "$@" ;;
+    uninstall) cmd_uninstall "$@" ;;
+    -v|--version|version) echo "snapboot $VERSION" ;;
+    help|-h|--help) usage ;;
+    *) die "Unknown command: %s" "$c" ;;
+  esac
+}
+main "$@"

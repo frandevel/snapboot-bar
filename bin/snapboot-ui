@@ -1,0 +1,3743 @@
+#!/usr/bin/env python3
+"""snapboot-ui: visual configurator for Snapboot (GTK 4 + libadwaita).
+
+It is a separate, optional program. It never re-implements what Snapboot does: it edits
+snapboot.conf in place (comments and order are kept) and asks the snapboot command for
+everything else (monitors, dry run, apply, capture).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import sys
+import time
+
+# ------------------------------------------------------------------ texts ---
+# English is the key, Spanish the translation (same rule as the snapboot script).
+ES = {
+    "Capture what is on screen": "Capturar lo que hay en pantalla",
+    "Try": "Probar",
+    "Apply": "Aplicar",
+    "Save": "Guardar",
+    "APPS · START ORDER": "APPS · ORDEN DE ARRANQUE",
+    "+ Add app": "+ Añadir app",
+    "Settings": "Ajustes",
+    "GENERAL SETTINGS": "AJUSTES GENERALES",
+    "Start delay": "Retardo inicial",
+    "Wait per app": "Espera por app",
+    "Fallback monitor": "Monitor de reserva",
+    "Launcher": "Lanzador",
+    "Give the focus back after placing": "Devolver el foco tras colocar",
+    "Automatic": "Automático",
+    "Automatic fallback: if a monitor is missing, its apps go to the one with the first Omarchy desktops.":
+        "Reserva automática: si falta un monitor, sus apps van al que tiene los primeros escritorios de Omarchy.",
+    "DETECTED MONITORS": "MONITORES DETECTADOS",
+    "APP DETAILS": "DETALLE DE LA APP",
+    "%d of %d at startup": "%d de %d en el arranque",
+    "Name": "Nombre",
+    "Command": "Comando",
+    "Class": "Clase",
+    "Title": "Título",
+    "optional": "opcional",
+    "Monitor": "Monitor",
+    "Desktop": "Escritorio",
+    "Mode": "Modo",
+    "Position and size": "Posición y tamaño",
+    "Max wait": "Espera máx.",
+    "(general)": "(general)",
+    "Enabled": "Activada",
+    "Reuse if already open": "Reutilizar si ya está abierta",
+    "Place the window": "Colocar la ventana",
+    "HOW IT LOOKS IN THE FILE": "ASÍ QUEDA EN EL FICHERO",
+    "Duplicate": "Duplicar",
+    "Remove": "Quitar",
+    "Close": "Cerrar",
+    "tile": "mosaico",
+    "float": "flotante",
+    "fullscreen": "completa",
+    "desktop": "escritorio",
+    "desk": "esc",
+    "width": "ancho",
+    "height": "alto",
+    "unsaved change": "cambio sin guardar",
+    "unsaved changes": "cambios sin guardar",
+    "saved": "guardado",
+    "%d monitors connected": "%d monitores conectados",
+    "%d monitor connected": "%d monitor conectado",
+    "No compositor connected": "Sin compositor",
+    "%d apps · %d enabled": "%d apps · %d activas",
+    "scale 1 : %s · real size of each monitor": "escala 1 : %s · tamaño real de cada monitor",
+    "Move an app: drag it to another monitor or desktop number, or select it and use ← → for the monitor and 1…0 for the desktop.":
+        "Mover una app: arrástrala a otro monitor o a un número de escritorio, o selecciónala y usa ← → para el monitor y 1…0 para el escritorio.",
+    "Floating: drag the edges, or Shift + arrows to resize by 5 %, Ctrl + arrows to move.":
+        "Flotantes: arrastra los bordes, o Shift + flechas para ajustar de 5 en 5 %, Ctrl + flechas para mover.",
+    "app": "app", "monitor": "monitor", "mode": "modo", "detail": "detalle", "panel": "panel", "all keys": "todas las teclas",
+    "close the trial": "cerrar ensayo", "apply": "aplicar", "walk the steps": "recorrer pasos", "go to the app": "ir a la app",
+    "Move up / down in the order": "Subir / bajar en el orden",
+    "Enable / disable": "Activar / desactivar",
+    "Open the detail": "Abrir el detalle",
+    "Space": "Espacio",
+    "TRIAL": "ENSAYO",
+    "nothing is opened or moved": "no se abre ni se mueve nada",
+    "Drop on a monitor or a desktop number": "Soltar sobre un monitor o un número de escritorio",
+    "Drop on %s · desk %d · %s": "Soltar en %s · esc %d · %s",
+    "%s takes the whole screen": "%s ocuparía toda la pantalla",
+    "%s goes to %d %%": "%s pasaría al %d %%",
+    "%d tiled apps": "%d apps en mosaico",
+    "%d ready": "%d listas", "%d warning(s)": "%d aviso(s)", "%d reused": "%d reutilizadas",
+    "%d disabled": "– %d desactivada(s)", "%d error(s)": "%d error(es)",
+    "ready": "listo", "will be reused: it is already open": "ya está abierta: se reutiliza",
+    "disabled, skipped": "desactivada, se salta", "Close trial": "Cerrar ensayo", "Apply now": "Aplicar ahora",
+    "The numbers on the cards show the start order.": "Los números sobre las tarjetas marcan el orden en que se abrirían.",
+    "Trial failed": "El ensayo ha fallado",
+    "Capture what is on screen?": "¿Capturar lo que hay en pantalla?",
+    "Merge: updates the position of the apps already in the file (matched by class and title), adds the new windows and deletes nothing. Replace: the file is rewritten from what is open now (a backup is kept).":
+        "Mezclar: actualiza la posición de las apps que ya están en el fichero (por clase y título), añade las nuevas y no borra ninguna. Sustituir: reescribe el fichero con lo que hay abierto ahora (se guarda copia).",
+    "Unsaved changes are saved first.": "Los cambios sin guardar se guardan antes.",
+    "Merge": "Mezclar", "Replace": "Sustituir", "Cancel": "Cancelar",
+    "Apply the layout now?": "¿Aplicar la disposición ahora?",
+    "This opens the apps and moves their windows on your screens, using the saved file. Unsaved changes are saved first.":
+        "Esto abre las apps y mueve sus ventanas en tus pantallas, usando el fichero guardado. Los cambios sin guardar se guardan antes.",
+    "Remove %s?": "¿Quitar %s?",
+    "The entry is deleted from the file when you save (a backup is kept).":
+        "La entrada se borra del fichero al guardar (se guarda copia).",
+    "Unsaved changes": "Cambios sin guardar",
+    "Close without saving?": "¿Cerrar sin guardar?",
+    "Discard": "Descartar",
+    "Saved to %s": "Guardado en %s",
+    "Cannot save: %s": "No se puede guardar: %s",
+    "snapboot could not run: %s": "No se ha podido ejecutar snapboot: %s",
+    "Done.": "Hecho.",
+    "Applying…": "Aplicando…", "Capturing…": "Capturando…", "Trying…": "Probando…",
+    "Keyboard": "Teclado",
+    "Select an app": "Elegir app", "Monitor of the app": "Monitor de la app", "Desktop of the app": "Escritorio de la app",
+    "Mode: tile / float / fullscreen": "Modo: mosaico / flotante / completa",
+    "Resize a floating app by 5 %": "Cambiar el tamaño de una flotante en 5 %",
+    "Move a floating app by 5 %": "Mover una flotante 5 %",
+    "Add an app": "Añadir app", "Remove the app": "Quitar la app",
+    "Capture / Try / Apply": "Capturar / Probar / Aplicar",
+    "Show this help": "Mostrar esta ayuda",
+    "Close the detail or the trial": "Cerrar el detalle o el ensayo",
+    "Show / hide the side panel": "Mostrar / ocultar el panel lateral",
+    "fold panel": "plegar panel",
+    "Hide the side panel": "Ocultar el panel lateral",
+    "Show the side panel: settings, session and bar, monitors": "Mostrar el panel lateral: ajustes, sesión y barra, monitores",
+    "Not connected": "No conectado",
+    "%d app(s) point to a monitor that is not connected.": "%d app(s) apuntan a un monitor que no está conectado.",
+    "new-app": "nueva-app",
+    "This window opens without a page. Add the URL it should open.": "Esta ventana se abre sin página. Añade la URL que debe abrir.",
+    "No URL": "Sin URL",
+    "The class is a guess: if the window is not placed, open the app and use Capture to get the real one.": "La clase es una suposición: si la ventana no se coloca, abre la app y usa «Capturar» para tomar la real.",
+    "Add app": "Añadir app",
+    "Search an app by its name…": "Busca una app por su nombre…",
+    "No installed app matches.": "Ninguna app instalada coincide.",
+    "Installed apps": "Apps instaladas",
+    "Open windows": "Ventanas abiertas",
+    "Reading the open windows…": "Leyendo las ventanas abiertas…",
+    "Could not read the open windows.": "No se pudieron leer las ventanas abiertas.",
+    "No windows are open.": "No hay ventanas abiertas.",
+    "Enter or double click adds it · ↑↓ to move · Esc closes": "Intro o doble clic la añade · ↑↓ para moverte · Esc cierra",
+    "Custom…": "Personalizado…",
+    "An empty entry: you write the command yourself": "Una entrada vacía: escribes tú el comando",
+    "Capture failed": "La captura ha fallado",
+    "Config problems": "Problemas de la configuración",
+    "The file changed on disk": "El fichero ha cambiado en disco",
+    "no desktop": "sin escritorio",
+    "browser: page to open": "navegador: página que abre",
+    "SESSION AND BAR": "SESIÓN Y BARRA",
+    "Start at login": "Arrancar al iniciar sesión",
+    "Icon in the bar": "Icono en la barra",
+    "Checking…": "Comprobando…",
+    "Cannot read the state (snapboot status).": "No se puede leer el estado (snapboot status).",
+    "Line in %s": "Línea en %s",
+    "Adds one line to %s": "Añade una línea a %s",
+    "No supported window manager.": "No hay un gestor de ventanas compatible.",
+    "Managed by Omarchy plugins.": "Lo gestiona Omarchy desde los plugins.",
+    "Omarchy bar": "barra de Omarchy",
+    "Shown in the %s; it opens the menu.": "Está en la %s; abre el menú.",
+    "Adds an icon to the %s.": "Añade un icono a la %s.",
+    "No Omarchy bar or Waybar found.": "No se encuentra la barra de Omarchy ni Waybar.",
+    "Failed": "Ha fallado",
+    "Welcome to Snapboot": "Bienvenido a Snapboot",
+    "Snapboot opens your apps at login and puts each one on its monitor and desktop. There is no configuration yet: how do you want to start?":
+        "Snapboot abre tus apps al iniciar sesión y pone cada una en su monitor y escritorio. Aún no hay configuración: ¿cómo quieres empezar?",
+    "Start empty": "Empezar vacío",
+    "Capture: open your apps where you want them first; every window on screen is saved.":
+        "Capturar: antes deja tus apps donde las quieras; se guardan todas las ventanas de la pantalla.",
+    "Snapboot: the apps to open at login and where each one goes.": "Snapboot: las apps que se abren al iniciar sesión y dónde va cada una.",
+    "Edit it with «snapboot ui»; «snapboot example» shows every option.": "Edítalo con «snapboot ui»; «snapboot example» muestra todas las opciones.",
+    "Export…": "Exportar…",
+    "Import…": "Importar…",
+    "Export / Import a file to share": "Exportar / importar un fichero para compartir",
+    "The file holds your apps and their commands, ready to share. Monitors go by model and place (left to right), without serial numbers; comments are left out.": "El fichero lleva tus apps y sus comandos, listo para compartir. Los monitores van por modelo y posición (de izquierda a derecha), sin número de serie; los comentarios no se exportan.",
+    "Export the configuration?": "¿Exportar la configuración?",
+    "Saved URLs can be private (internal pages, documents, open sessions): %s": "Las URL guardadas pueden ser privadas (páginas internas, documentos, sesiones abiertas): %s",
+    "Remove the URLs from the file": "Quitar las URL del fichero",
+    "These commands hold a web address; check it is not private: %s": "Estos comandos llevan una dirección web; comprueba que no sea privada: %s",
+    "Export the configuration": "Exportar la configuración",
+    "That is your own configuration file; choose another name.": "Ese es tu propio fichero de configuración; elige otro nombre.",
+    "Export failed": "La exportación ha fallado",
+    "Exporting…": "Exportando…",
+    "Import a configuration": "Importar una configuración",
+    "This file cannot be imported": "Este fichero no se puede importar",
+    "Reading %s…": "Leyendo %s…",
+    "Import %s": "Importar %s",
+    "MONITORS": "MONITORES",
+    "The file names its monitors by model and place. Choose which of your monitors takes each one.": "El fichero nombra sus monitores por modelo y posición. Elige cuál de tus monitores corresponde a cada uno.",
+    "%s of %s from the left": "%s.º de %s por la izquierda",
+    "guessed by place: check it": "deducido por la posición: revísalo",
+    "same model, by place": "mismo modelo, por posición",
+    "not on this computer: its apps go to the fallback monitor": "no está en este ordenador: sus apps van al monitor de reserva",
+    "Not connected here": "No conectado aquí",
+    "HOW": "CÓMO",
+    "Add to my apps": "Añadir a mis apps",
+    "Replace my apps": "Sustituir mis apps",
+    "COMMANDS THAT WILL RUN AT EVERY LOGIN": "COMANDOS QUE SE EJECUTARÁN EN CADA INICIO DE SESIÓN",
+    "Nothing runs now. Snapboot runs these commands every time you log in: read them before you add them. The file comes from someone else.": "Ahora no se ejecuta nada. Snapboot ejecuta estos comandos cada vez que inicias sesión: léelos antes de añadirlos. El fichero viene de otra persona.",
+    "Not imported (this computer keeps its own): %s": "No se importa (este ordenador conserva el suyo): %s",
+    "The entries of the file are added after yours; the ones you already have are skipped.": "Las entradas del fichero se añaden detrás de las tuyas; las que ya tienes se omiten.",
+    "Your apps are replaced by the ones in the file, with its general settings. Your launcher stays.": "Tus apps se sustituyen por las del fichero, con sus ajustes generales. Tu lanzador se mantiene.",
+    "Already in your configuration: skipped.": "Ya está en tu configuración: se omite.",
+    "No command: it only places a window.": "Sin comando: solo coloca una ventana.",
+    "\"%s\" is not installed on this computer: the entry is added turned off.": "«%s» no está instalado en este ordenador: la entrada se añade desactivada.",
+    "Add %d app(s)": "Añadir %d app(s)",
+    "Replace with %d app(s)": "Sustituir por %d app(s)",
+    "Import failed": "La importación ha fallado",
+    "Imported %d app(s). Check them and save (a backup of the file is kept).": "Importadas %d app(s). Revísalas y guarda (se guarda copia del fichero).",
+    "Importing…": "Importando…",
+}
+_lang = os.environ.get("SNAPBOOT_LANG") or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "en"
+LANG = "es" if _lang.lower().startswith("es") else "en"
+
+
+def T(s, *a):
+    s = ES.get(s, s) if LANG == "es" else s
+    return s % a if a else s
+
+
+# --------------------------------------------------------------- config file ---
+HEADER_RX = re.compile(r"^\s*\[(.*)\]\s*$")
+KEY_ORDER = ["command", "url", "class", "title", "monitor", "desktop", "mode", "geometry", "single", "place", "timeout", "enabled"]
+
+
+def slug(s):
+    s = re.sub(r"[^a-z0-9]+", "-", s.lower().replace("\\", "")).strip("-")
+    return s or "app"
+
+
+class Chunk:
+    """One part of the file: the text before the first header, [settings] or [app NAME].
+
+    `lead` are the comment lines that sit right above the header (they move with it).
+    """
+
+    def __init__(self, kind, name, lead, head, body):
+        self.kind, self.name, self.lead, self.head, self.body = kind, name, lead, head, body
+
+    def lines(self):
+        return self.lead + ([self.head] if self.head is not None else []) + self.body
+
+    def _find(self, key):
+        for i, ln in enumerate(self.body):
+            s = ln.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            if s.split("=", 1)[0].strip().lower() == key:
+                return i
+        return -1
+
+    def get(self, key, default=""):
+        i = self._find(key)
+        return self.body[i].split("=", 1)[1].strip() if i >= 0 else default
+
+    def has(self, key):
+        return self._find(key) >= 0
+
+    def set(self, key, value):
+        value = str(value)
+        i = self._find(key)
+        if i >= 0:
+            if self.body[i].split("=", 1)[1].strip() != value:
+                self.body[i] = "%s = %s" % (key, value)
+            return
+        # a new key goes after the keys that come before it in KEY_ORDER (url right
+        # after command); otherwise after the last key of the entry
+        before = KEY_ORDER[:KEY_ORDER.index(key)] if key in KEY_ORDER else None
+        last = after = -1
+        for j, ln in enumerate(self.body):
+            s = ln.strip()
+            if s and not s.startswith("#") and "=" in s:
+                last = j
+                if before is not None and s.split("=", 1)[0].strip().lower() in before:
+                    after = j
+        self.body.insert((after if after >= 0 else last) + 1, "%s = %s" % (key, value))
+
+    def delete(self, key):
+        i = self._find(key)
+        if i >= 0:
+            del self.body[i]
+
+
+class Config:
+    def __init__(self, text=""):
+        self.chunks = []
+        self.parse(text)
+
+    # -- parsing / writing --
+    def parse(self, text):
+        lines = text.split("\n")
+        heads = [i for i, ln in enumerate(lines) if HEADER_RX.match(ln) and ln.lstrip().startswith("[")]
+        starts = []
+        prev = -1
+        for h in heads:
+            k = h
+            while k - 1 > prev and lines[k - 1].strip().startswith("#"):
+                k -= 1
+            starts.append(k)
+            prev = h
+        self.chunks = []
+        first = starts[0] if starts else len(lines)
+        self.chunks.append(Chunk("pre", "", [], None, lines[:first]))
+        for n, h in enumerate(heads):
+            end = starts[n + 1] if n + 1 < len(heads) else len(lines)
+            m = HEADER_RX.match(lines[h]).group(1).strip()
+            sec, _, name = m.partition(" ")
+            kind = "settings" if sec == "settings" else ("app" if sec == "app" else "other")
+            self.chunks.append(Chunk(kind, name.strip(), lines[starts[n]:h], lines[h], lines[h + 1:end]))
+
+    def dump(self):
+        out = []
+        for c in self.chunks:
+            out += c.lines()
+        return "\n".join(out)
+
+    def _normalize(self):
+        """Keep one blank line between parts and exactly one final newline."""
+        for n, c in enumerate(self.chunks):
+            if c.kind == "pre":
+                continue
+            last = n == len(self.chunks) - 1
+            while len(c.body) > 1 and c.body[-1] == "" and c.body[-2] == "":
+                c.body.pop()
+            if last:
+                while c.body and c.body[-1] == "":
+                    c.body.pop()
+                c.body.append("")
+            elif not c.body or c.body[-1] != "":
+                c.body.append("")
+
+    # -- access --
+    @property
+    def apps(self):
+        return [c for c in self.chunks if c.kind == "app"]
+
+    @property
+    def settings(self):
+        for c in self.chunks:
+            if c.kind == "settings":
+                return c
+        return None
+
+    def setting(self, key, default=""):
+        s = self.settings
+        return s.get(key, default) if s else default
+
+    def set_setting(self, key, value):
+        s = self.settings
+        if s is None:
+            s = Chunk("settings", "", [], "[settings]", [""])
+            self.chunks.insert(1 if self.chunks and self.chunks[0].kind == "pre" else 0, s)
+            self._normalize()
+        if value == "":
+            s.delete(key)
+        else:
+            s.set(key, value)
+
+    def names(self):
+        return [a.name for a in self.apps]
+
+    def unique_name(self, base):
+        base = slug(base)
+        n, name = 1, base
+        while name in self.names():
+            n += 1
+            name = "%s-%d" % (base, n)
+        return name
+
+    # -- edits --
+    def add_app(self, name, fields, note=None):
+        name = self.unique_name(name)
+        body = (["# (%s)" % note] if note else []) + ["%s = %s" % (k, v) for k, v in fields if v != ""] + [""]
+        c = Chunk("app", name, [], "[app %s]" % name, body)
+        self.chunks.append(c)
+        self._normalize()
+        return c
+
+    def remove_app(self, c):
+        self.chunks.remove(c)
+        self._normalize()
+
+    def duplicate_app(self, c):
+        name = self.unique_name(c.name)
+        n = Chunk("app", name, [ln for ln in c.lead if ln.strip()], "[app %s]" % name, list(c.body))
+        self.chunks.insert(self.chunks.index(c) + 1, n)
+        self._normalize()
+        return n
+
+    def rename_app(self, c, new):
+        new = new.strip()
+        if not new or new == c.name or new in self.names():
+            return False
+        c.name = new
+        c.head = "[app %s]" % new
+        return True
+
+    def move_app(self, c, delta):
+        apps = self.apps
+        i = apps.index(c)
+        j = i + delta
+        if j < 0 or j >= len(apps):
+            return False
+        a, b = self.chunks.index(apps[i]), self.chunks.index(apps[j])
+        self.chunks[a], self.chunks[b] = self.chunks[b], self.chunks[a]
+        self._normalize()
+        return True
+
+    def block_text(self, c):
+        """What the entry looks like in the file (without the comments above it)."""
+        body = list(c.body)
+        while body and body[-1] == "":
+            body.pop()
+        return "\n".join([c.head] + body)
+
+
+# ------------------------------------------------------------------ monitors ---
+def mon_label(desc):
+    """'Example Corp. Example Monitor 27 0000001' -> 'Example Monitor 27' (vendor and serial out)."""
+    w = desc.split()
+    for i in range(min(3, len(w))):
+        if re.fullmatch(r"(Inc\.?|Corp\.?|Co\.?|Ltd\.?|GmbH)", w[i]):
+            w = w[i + 1:]
+            break
+    if len(w) > 3 and w[1] == "Electronics" and w[0] == w[2]:
+        w = w[2:]
+    if len(w) > 1 and len(w[-1]) >= 6 and re.search(r"\d", w[-1]):
+        w = w[:-1]
+    out = " ".join(w)
+    return out if out and not (len(w) == 1 and re.search(r"\d", out)) else desc
+
+
+def logical_size(m):
+    w, h = m.get("width", 0), m.get("height", 0)
+    if m.get("transform", 0) % 2 == 1:
+        w, h = h, w
+    s = m.get("scale", 1) or 1
+    return int(w / s), int(h / s)
+
+
+def aspect_label(w, h):
+    from math import gcd
+    g = gcd(w, h) or 1
+    a, b = w // g, h // g
+    for x, y in ((16, 9), (16, 10), (21, 9), (4, 3), (3, 2), (32, 9), (5, 4)):
+        if abs(w / h - x / y) / (x / y) < 0.03:
+            return "%d:%d" % (x, y)
+    return "%d:%d" % (a, b) if a < 40 else "%.2f:1" % (w / h)
+
+
+def match_monitor(mons, want):
+    """Same rule as snapboot: exact description or port name, else substring of the description."""
+    if not want:
+        return None
+    exact = [m for m in mons if m.get("description") == want or m.get("name") == want]
+    if exact:
+        return exact[0]
+    w = want.lower()
+    for m in mons:
+        if w in m.get("description", "").lower():
+            return m
+    return None
+
+
+# -------------------------------------------------------------------- layout ---
+def tile_rects(n, rect):
+    """Rectangles of n tiled windows as Hyprland's dwindle layout puts them:
+    each new window splits the last one along its longer side."""
+    x, y, w, h = rect
+    out = []
+    for i in range(n):
+        if i == n - 1:
+            out.append((x, y, w, h))
+            break
+        if w > h:
+            out.append((x, y, w / 2, h))
+            x, w = x + w / 2, w / 2
+        else:
+            out.append((x, y, w, h / 2))
+            y, h = y + h / 2, h / 2
+    return out
+
+
+def parse_geometry(s):
+    try:
+        v = [float(p) for p in s.split()]
+    except ValueError:
+        return None
+    return v if len(v) == 4 else None
+
+
+def fmt_num(v):
+    s = "%.1f" % v
+    return s[:-2] if s.endswith(".0") else s
+
+
+def fmt_geometry(g):
+    return " ".join(fmt_num(v) for v in g)
+
+
+def app_desktop(c):
+    d = c.get("desktop")
+    return int(d) if d.isdigit() and 1 <= int(d) <= 10 else None
+
+
+def app_mode(c):
+    m = c.get("mode", "tile").lower()
+    return m if m in ("tile", "float", "fullscreen") else "tile"
+
+
+# ----------------------------------------------------------------- snapboot CLI ---
+def snapboot_cmd():
+    return os.environ.get("SNAPBOOT_BIN") or shutil.which("snapboot") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapboot")
+
+
+def config_path():
+    if os.environ.get("SNAPBOOT_CONFIG"):
+        return os.environ["SNAPBOOT_CONFIG"]
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "snapboot", "snapboot.conf")
+
+
+def state_dir():
+    return os.environ.get("SNAPBOOT_STATE_DIR") or os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "snapboot")
+
+
+def run_cli(args, env_extra=None, timeout=600):
+    """Run the snapboot command. Returns (returncode, stdout, stderr)."""
+    env = dict(os.environ)
+    env.update(env_extra or {})
+    try:
+        # Export reports are display text. A non-UTF-8 diagnostic must not turn
+        # a successful write into a failure. Keep structured output strict.
+        errors = "replace" if args[0] == "export" else "strict"
+        p = subprocess.run([snapboot_cmd()] + args, capture_output=True, encoding="utf-8",
+                           errors=errors, env=env, timeout=timeout, stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout, p.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, "", str(e)
+
+
+def read_monitors():
+    rc, out, _ = run_cli(["monitors"], timeout=15)
+    try:
+        mons = json.loads(out) if rc == 0 else []
+    except ValueError:
+        mons = []
+    return [m for m in mons if isinstance(m, dict)]
+
+
+def backup_file(path, keep=5):
+    """Same copies as 'snapboot capture' makes: STATE_DIR/backups/NAME.bak-STAMP, last 5."""
+    if not os.path.isfile(path) or os.path.getsize(path) == 0:
+        return
+    d = os.path.join(state_dir(), "backups")
+    os.makedirs(d, exist_ok=True)
+    base = os.path.basename(path)
+    shutil.copy2(path, os.path.join(d, "%s.bak-%s-%09d" % (base, time.strftime("%Y%m%d-%H%M%S"), time.time_ns() % 10**9)))
+    old = sorted((f for f in os.listdir(d) if f.startswith(base + ".bak-")), reverse=True)
+    for f in old[keep:]:
+        try:
+            os.remove(os.path.join(d, f))
+        except OSError:
+            pass
+
+
+# ----------------------------------------------------------- installed apps ---
+# "+ Add app" offers the apps of the launcher: the visible .desktop files (system,
+# ~/.local/share/applications with Omarchy's web apps, Flatpak). The command is the
+# Exec line without its field codes: it is what the launcher runs, it reads well and
+# can be edited, it goes through the same launcher prefix (uwsm-app --) as the rest,
+# and it is what "snapboot capture" writes for the same app.
+FIELD_CODES = set("fFuUdDnNickvm")
+WEBAPP_HINT_RX = re.compile(r"(^|/|\s)(omarchy-launch(-or-focus)?-webapp)\b|--app=")
+URL_RX = re.compile(r"https?://[^\s\"']+")
+# Chromium-family browser windows, by class: the same list as BROWSER_RX in bin/snapboot
+# (a test keeps them equal). Such a window opens on the page in url.
+BROWSER_RX = re.compile(r"^(google-chrome|chromium|brave-browser|brave-origin|Brave-browser|microsoft-edge|Vivaldi-stable|helium)$")
+
+
+def clean_exec(s):
+    """Exec line of a .desktop file → command: field codes (%U, %f…) and Flatpak's @@ out."""
+    s = re.sub(r"%(.)", lambda m: "%" if m.group(1) == "%" else ("" if m.group(1) in FIELD_CODES else m.group(0)), s or "")
+    s = re.sub(r"(^|\s)@@[uf]?(?=\s|$)", " ", s)
+    s = re.sub(r"\s(\"\"|'')(?=\s|$)", " ", " " + s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def rx_escape(s):
+    """Escape like the class regexes that capture writes (^chrome-web\\.x\\.com__-Default$)."""
+    return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", s)
+
+
+def webapp_url(cmd):
+    """URL of a web app command (omarchy-launch-webapp URL, chromium --app=URL), or None."""
+    if not WEBAPP_HINT_RX.search(cmd or ""):
+        return None
+    m = URL_RX.search(cmd)
+    return m.group(0) if m else None
+
+
+def webapp_class(url):
+    """Window class that Chromium gives a web app: chrome-HOST_PATH-PROFILE, with / as _."""
+    from urllib.parse import urlsplit
+    u = urlsplit(url)
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", (u.hostname or "") + "_" + (u.path or "/"))
+    return "^chrome-" + rx_escape(name) + "-.+$"
+
+
+def class_name(rx):
+    """Class regex of an entry → the plain class (^google-chrome$ → google-chrome), as bin/snapboot does."""
+    rx = rx or ""
+    rx = rx[1:] if rx.startswith("^") else rx
+    rx = rx[:-1] if rx.endswith("$") else rx
+    return rx.replace("\\", "")
+
+
+def is_browser(a):
+    """A browser window (not a web app): it opens on the page in url."""
+    return bool(BROWSER_RX.match(class_name(a.get("class")))) and not WEBAPP_HINT_RX.search(a.get("command"))
+
+
+def needs_url(a):
+    """A browser window with no url: it would open without a page (snapboot check says so too)."""
+    return is_browser(a) and not a.get("url")
+
+
+def entry_from_app(app):
+    """App dict {id, name, exec, wmclass} → (name, [(key, value)], note)."""
+    cmd = clean_exec(app.get("exec", ""))
+    url = webapp_url(cmd)
+    if url:
+        return app["name"], [("command", cmd), ("class", webapp_class(url))], \
+            "web app: the window class is the one Chromium gives it; if the window is not placed, use Capture to get the real one"
+    wm = app.get("wmclass") or ""
+    if wm and not BROWSER_RX.match(wm) and BROWSER_RX.match(wm.lower()):
+        wm = wm.lower()       # Chrome's file says Google-chrome; its window is google-chrome
+    base = re.sub(r"\.desktop$", "", app.get("id") or "")
+    if BROWSER_RX.match(wm or base):
+        # a browser opens one window per entry, on its url: like capture writes it
+        if "--new-window" not in cmd.split():
+            cmd += " --new-window"
+        return app["name"], [("command", cmd), ("class", "^" + rx_escape(wm or base) + "$")], \
+            "picked from the installed apps; a browser: add the URL it should open"
+    if wm:
+        return app["name"], [("command", cmd), ("class", "^" + rx_escape(wm) + "$")], \
+            "picked from the installed apps; class from its .desktop file"
+    base = re.sub(r"\.desktop$", "", app.get("id") or "") or os.path.basename(cmd.split(" ")[0]) or "app"
+    return app["name"], [("command", cmd), ("class", "^" + rx_escape(base) + "$")], \
+        "picked from the installed apps; class guessed from the .desktop file name; if the window is not placed, use Capture to get the real one"
+
+
+def installed_apps():
+    """Visible launcher apps, by name: [{id, name, exec, wmclass, icon}] (icon: a Gio.Icon)."""
+    try:
+        import gi
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio
+    except (ImportError, ValueError):
+        return []
+    seen, out = set(), []
+    for a in Gio.AppInfo.get_all():
+        if not a.should_show() or a.get_id() in seen:
+            continue
+        seen.add(a.get_id())
+        ex = a.get_string("Exec") if hasattr(a, "get_string") else a.get_commandline()
+        if not ex:
+            continue
+        out.append({"id": a.get_id() or "", "name": a.get_display_name() or a.get_name() or a.get_id(), "exec": ex,
+                    "wmclass": (a.get_startup_wm_class() if hasattr(a, "get_startup_wm_class") else None) or "",
+                    "icon": a.get_icon()})
+    out.sort(key=lambda x: x["name"].casefold())
+    return out
+
+
+def app_matches(app, text):
+    """Launcher-style filter: every word of the search is in the name, id or command."""
+    hay = " ".join((app.get("name", ""), app.get("id", ""), app.get("exec", ""))).casefold()
+    return all(w in hay for w in (text or "").casefold().split())
+
+
+def save_text(path, text):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    backup_file(path)
+    tmp = path + ".ui.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+# ====================================================================== GUI ===
+HAVE_GTK = True
+try:
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    gi.require_version("PangoCairo", "1.0")
+    import cairo  # noqa: F401  (the draw function receives a cairo context)
+    from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango, PangoCairo
+except (ImportError, ValueError):
+    HAVE_GTK = False
+
+PALETTE = {
+    "bg": "#060b1e", "panel": "#0a1028", "row": "#1b2040", "card": "#222859", "card_hi": "#2a3070", "accent": "#7d82d9",
+    "text": "#e6dcc3", "muted": "#8b8fa8", "dim": "#4a4f72", "line": "#2b3263", "green": "#9ece6a", "amber": "#e0af68",
+    "cyan": "#7dcfff", "red": "#f7768e",
+}
+ICON_COLORS = ["#7aa2f7", "#9ece6a", "#f7768e", "#bb9af7", "#73daca", "#e0af68", "#ff9e64", "#7dcfff"]
+
+CSS = """
+window, .snap-root { background: %(bg)s; color: %(text)s; font-family: "JetBrains Mono", monospace; font-size: 11pt; }
+headerbar { background: %(bg)s; color: %(text)s; box-shadow: none; border-bottom: 1px solid %(line)s; min-height: 40px; }
+headerbar windowtitle, headerbar label { color: %(text)s; }
+.snap-toolbar { padding: 8px 14px; border-bottom: 1px solid %(line)s; }
+.snap-left { background: %(bg)s; border-right: 1px solid %(line)s; }
+.snap-right { background: %(bg)s; border-left: 1px solid %(line)s; }
+.snap-strip { padding: 8px 3px; }
+button.snap-fold { padding: 0 5px; font-size: 13pt; }
+.snap-card { background: %(panel)s; border: 1px solid %(line)s; border-radius: 10px; padding: 14px 18px; }
+.snap-section { color: %(muted)s; font-size: 9pt; letter-spacing: 2px; }
+.snap-muted { color: %(muted)s; }
+.snap-dim { color: %(dim)s; }
+.snap-small { font-size: 9pt; }
+.snap-hints { border-top: 1px solid %(line)s; padding: 4px 12px; }
+button { background: %(panel)s; color: %(text)s; border: 1px solid %(line)s; border-radius: 6px; box-shadow: none; background-image: none; padding: 5px 10px; min-height: 0; }
+button:hover { border-color: %(accent)s; }
+button:focus-visible { outline: 2px solid %(accent)s; }
+button.snap-primary { background: %(accent)s; color: %(bg)s; border-color: %(accent)s; }
+button.snap-primary .snap-kbd { background: #9a9ee6; color: %(bg)s; border-color: #9a9ee6; }
+button.snap-seg { border-radius: 4px; padding: 3px 6px; min-width: 14px; }
+button.snap-seg:checked { background: %(accent)s; color: %(bg)s; border-color: %(accent)s; }
+.snap-kbd { background: %(bg)s; border: 1px solid %(line)s; border-radius: 4px; padding: 0 6px; font-size: 9pt; color: %(muted)s; }
+entry, spinbutton, dropdown > button { background: %(panel)s; color: %(text)s; border: 1px solid %(line)s; border-radius: 6px; box-shadow: none; min-height: 28px; }
+entry:focus-within, spinbutton:focus-within { border-color: %(accent)s; }
+entry text, spinbutton text { color: %(text)s; }
+list, listview { background: transparent; }
+row.snap-app { border-radius: 8px; padding: 4px 6px; margin: 1px 6px; background: transparent; }
+row.snap-app:selected { background: %(row)s; }
+row.snap-app.snap-dirty-sel { background: %(row)s; }
+row.snap-app:selected .snap-name { color: %(accent)s; }
+.snap-name { font-weight: bold; }
+.snap-off .snap-name { text-decoration: line-through; color: %(dim)s; }
+.snap-off .snap-muted { color: %(dim)s; }
+.snap-pill { border: 1px solid %(amber)s; color: %(amber)s; border-radius: 4px; padding: 0 5px; font-size: 8pt; }
+.snap-pill-err { border-color: %(red)s; color: %(red)s; }
+switch { background: %(row)s; border: 1px solid %(line)s; }
+switch:checked { background: %(accent)s; }
+switch slider { background: %(text)s; }
+checkbutton check { background: %(panel)s; border: 1px solid %(line)s; color: %(bg)s; }
+checkbutton check:checked { background: %(accent)s; border-color: %(accent)s; }
+.snap-code { background: %(panel)s; border: 1px solid %(line)s; border-radius: 6px; padding: 10px; color: %(green)s; font-size: 10pt; }
+.snap-drawer { background: %(panel)s; border-top: 2px solid %(accent)s; }
+.snap-ok { color: %(green)s; } .snap-warn { color: %(amber)s; } .snap-info { color: %(cyan)s; } .snap-err { color: %(red)s; }
+.snap-trial-row { padding: 3px 10px; border-radius: 6px; }
+.snap-trial-row.snap-sel { background: %(row)s; }
+scrolledwindow { background: transparent; }
+popover contents, popover.menu contents { background: %(panel)s; color: %(text)s; border: 1px solid %(line)s; }
+""" % PALETTE
+
+
+def rgb(cr, hexcolor, alpha=1.0):
+    h = hexcolor.lstrip("#")
+    cr.set_source_rgba(int(h[0:2], 16) / 255, int(h[2:4], 16) / 255, int(h[4:6], 16) / 255, alpha)
+
+
+def rounded(cr, x, y, w, h, r):
+    r = max(0, min(r, w / 2, h / 2))
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -1.5708, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, 1.5708)
+    cr.arc(x + r, y + h - r, r, 1.5708, 3.1416)
+    cr.arc(x + r, y + r, r, 3.1416, 4.7124)
+    cr.close_path()
+
+
+def icon_color(name):
+    return ICON_COLORS[sum(ord(ch) for ch in name) % len(ICON_COLORS)]
+
+
+def display_name(name):
+    return name.replace("-", " ").replace("_", " ").title() if name else "?"
+
+
+if HAVE_GTK:
+    MONO = "JetBrains Mono"
+
+    def kbd_chip(text):
+        l = Gtk.Label(label=text)
+        l.add_css_class("snap-kbd")
+        return l
+
+    def section_label(text):
+        l = Gtk.Label(label=text, xalign=0)
+        l.add_css_class("snap-section")
+        return l
+
+    def key_button(label, key, handler, primary=False):
+        b = Gtk.Button()
+        b.set_focusable(False)
+        box = Gtk.Box(spacing=10)
+        box.append(Gtk.Label(label=label))
+        if key:
+            box.append(kbd_chip(key))
+        b.set_child(box)
+        if primary:
+            b.add_css_class("snap-primary")
+        b.connect("clicked", lambda *_: handler())
+        return b
+
+    class WrapBox(Gtk.Widget):
+        """A row of controls that goes on to the next line when it does not fit, instead of
+        being cut: each control keeps its natural width (a wrapping text gets the whole line).
+        A control with hexpand takes the rest of its line (the status text, pushed right)."""
+
+        FILL_MIN = 300
+
+        def __init__(self, hspace=10, vspace=6):
+            super().__init__()
+            self.hs, self.vs = hspace, vspace
+
+        def append(self, w):
+            w.set_parent(self)
+
+        def remove(self, w):
+            w.unparent()
+
+        def do_dispose(self):
+            for c in list(iter_children(self)):
+                c.unparent()
+            Gtk.Widget.do_dispose(self)
+
+        def do_get_request_mode(self):
+            return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+        def lines(self, width):
+            out, cur, x = [], [], 0
+            for c in iter_children(self):
+                if not c.get_visible():
+                    continue
+                mn, nat, _, _ = c.measure(Gtk.Orientation.HORIZONTAL, -1)
+                if c.get_hexpand():
+                    nat = min(nat, self.FILL_MIN)   # it stays on the line with this much room
+                w = max(mn, min(nat, width))
+                if cur and x + self.hs + w > width:
+                    out.append(cur)
+                    cur, x = [], 0
+                x += (self.hs if cur else 0) + w
+                cur.append((c, w))
+            if cur:
+                out.append(cur)
+            return out
+
+        def line_height(self, line):
+            return max(c.measure(Gtk.Orientation.VERTICAL, w)[1] for c, w in line)
+
+        def do_measure(self, orientation, for_size):
+            kids = [c for c in iter_children(self) if c.get_visible()]
+            if not kids:
+                return 0, 0, -1, -1
+            if orientation == Gtk.Orientation.HORIZONTAL:
+                sizes = [c.measure(Gtk.Orientation.HORIZONTAL, -1) for c in kids]
+                return max(s[0] for s in sizes), sum(s[1] for s in sizes) + self.hs * (len(kids) - 1), -1, -1
+            width = for_size if for_size >= 0 else max(c.measure(Gtk.Orientation.HORIZONTAL, -1)[0] for c in kids)
+            ls = self.lines(width)
+            h = sum(self.line_height(l) for l in ls) + self.vs * (len(ls) - 1)
+            return h, h, -1, -1
+
+        def do_size_allocate(self, width, height, baseline):
+            y = 0
+            end = self.get_halign() == Gtk.Align.END
+            for line in self.lines(width):
+                lh = self.line_height(line)
+                used = sum(w for _, w in line) + self.hs * (len(line) - 1)
+                x = max(0, width - used) if end else 0
+                for c, w in line:
+                    if c.get_hexpand():
+                        w = max(w, width - x)
+                    r = Gdk.Rectangle()
+                    r.x, r.y, r.width, r.height = x, y, w, lh
+                    c.size_allocate(r, -1)
+                    x += w + self.hs
+                y += lh + self.vs
+
+    def flow_box(hspace=10, vspace=6):
+        return WrapBox(hspace, vspace)
+
+    def flow_add(f, w):
+        f.append(w)
+
+    def fit_label(l):
+        """Long text wraps, even inside a long word such as a path, so it never widens its panel."""
+        l.set_wrap(True)
+        l.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        return l
+
+    def cut_label(l, chars=0):
+        """One line that ends in «…» when it does not fit; the whole text goes in the tooltip."""
+        l.set_ellipsize(Pango.EllipsizeMode.END)
+        if chars:
+            l.set_max_width_chars(chars)
+        return l
+
+    def set_cut_text(l, text):
+        l.set_label(text)
+        l.set_tooltip_text(text or None)
+
+    def cut_dropdown():
+        """A drop-down whose button shows a long choice with «…» (the list shows it whole), so a
+        long monitor name does not widen the panel."""
+        def setup(_f, item):
+            item.set_child(cut_label(Gtk.Label(xalign=0)))
+
+        def bind(_f, item):
+            set_cut_text(item.get_child(), item.get_item().get_string())
+        f = Gtk.SignalListItemFactory()
+        f.connect("setup", setup)
+        f.connect("bind", bind)
+        dd = Gtk.DropDown()
+        dd.set_factory(f)
+        full = Gtk.SignalListItemFactory()
+        full.connect("setup", lambda _f, item: item.set_child(Gtk.Label(xalign=0)))
+        full.connect("bind", lambda _f, item: item.get_child().set_label(item.get_item().get_string()))
+        dd.set_list_factory(full)
+        return dd
+
+    # ------------------------------------------------------------- canvas ---
+    class Canvas(Gtk.DrawingArea):
+        """Monitors at their real position; the selected desktop of each one with its apps."""
+        HEAD = 46
+        PAD = 14
+
+        def __init__(self, win):
+            super().__init__()
+            self.win = win
+            self.set_hexpand(True)
+            self.set_vexpand(True)
+            self.set_content_width(200)
+            self.set_content_height(240)
+            self.set_draw_func(self.draw)
+            self.hits = []           # (x, y, w, h, kind, data)
+            self.view = {}           # monitor key -> desktop shown
+            click = Gtk.GestureClick()
+            click.connect("pressed", self.on_click)
+            self.add_controller(click)
+            self.drag = None
+            self.rects = []
+            self.areas = {}
+            gd = Gtk.GestureDrag()
+            gd.connect("drag-begin", self.on_drag_begin)
+            gd.connect("drag-update", self.on_drag_update)
+            gd.connect("drag-end", self.on_drag_end)
+            self.add_controller(gd)
+            mv = Gtk.EventControllerMotion()
+            mv.connect("motion", self.on_motion)
+            self.add_controller(mv)
+
+        # -- geometry --
+        def monitors(self):
+            return self.win.monitors_for_canvas()
+
+        def mkey(self, m):
+            return m.get("description") or m.get("name")
+
+        def shown_desktop(self, m):
+            k = self.mkey(m)
+            if k in self.view:
+                return self.view[k]
+            apps = self.win.apps_on(m)
+            ds = sorted(d for d in (app_desktop(a) for a in apps) if d)
+            return ds[0] if ds else 1
+
+        def layout(self, W, H):
+            mons = self.monitors()
+            if not mons:
+                return []
+            sizes = [logical_size(m) for m in mons]
+            x0 = min(m["x"] for m in mons)
+            y0 = min(m["y"] for m in mons)
+            x1 = max(m["x"] + s[0] for m, s in zip(mons, sizes))
+            y1 = max(m["y"] + s[1] for m, s in zip(mons, sizes))
+            availw, availh = W - 2 * self.PAD, H - 2 * self.PAD - 18
+            sc = min(availw / max(1, x1 - x0), availh / max(1, y1 - y0))
+            self.below = set()
+            bottom_extra = 0
+            for _ in range(6):   # leave room for the header strip above each monitor
+                self.below = set()
+                for m, s_ in zip(mons, sizes):
+                    for o, so in zip(mons, sizes):
+                        if o is not m and o["x"] < m["x"] + s_[0] and o["x"] + so[0] > m["x"] and \
+                           o["y"] + so[1] > m["y"] - self.HEAD / sc and o["y"] + so[1] <= m["y"] + 1:
+                            self.below.add(self.mkey(m))
+                bottom_extra = self.HEAD / sc if any(self.mkey(m) in self.below and m["y"] + s_[1] >= y1 - 1 for m, s_ in zip(mons, sizes)) else 0
+                top = min(m["y"] - (0 if self.mkey(m) in self.below else self.HEAD / sc) for m in mons)
+                sc = min(availw / max(1, x1 - x0), availh / max(1, y1 + bottom_extra - top))
+            top = min(m["y"] - (0 if self.mkey(m) in self.below else self.HEAD / sc) for m in mons)
+            ox = self.PAD + (availw - (x1 - x0) * sc) / 2
+            oy = self.PAD + (availh - (y1 + bottom_extra - top) * sc) / 2
+            out = []
+            for m, s in zip(mons, sizes):
+                out.append((m, (ox + (m["x"] - x0) * sc, oy + (m["y"] - top) * sc, s[0] * sc, s[1] * sc)))
+            self.scale = sc
+            return out
+
+        def usable(self, m, r):
+            sc = r[2] / max(1, logical_size(m)[0])
+            res = m.get("reserved") or [0, 0, 0, 0]
+            l, t, rt, b = [v * sc for v in res]
+            return (r[0] + l, r[1] + t, max(1, r[2] - l - rt), max(1, r[3] - t - b))
+
+        # -- text --
+        def text(self, cr, s, x, y, size=10, color="text", bold=False, w=None, align="left", mono=True):
+            lay = PangoCairo.create_layout(cr)
+            fd = Pango.FontDescription("%s %s%s" % (MONO if mono else "Sans", "Bold " if bold else "", size))
+            lay.set_font_description(fd)
+            lay.set_text(s, -1)
+            if w is not None:
+                lay.set_width(int(w * Pango.SCALE))
+                lay.set_ellipsize(Pango.EllipsizeMode.END)
+                lay.set_alignment({"left": Pango.Alignment.LEFT, "right": Pango.Alignment.RIGHT, "center": Pango.Alignment.CENTER}[align])
+            rgb(cr, PALETTE.get(color, color))
+            cr.move_to(x, y)
+            PangoCairo.show_layout(cr, lay)
+            return lay.get_pixel_size()
+
+        # -- drawing --
+        def draw(self, area, cr, W, H, _data=None):
+            self.hits = []
+            rgb(cr, PALETTE["bg"])
+            cr.paint()
+            # faint dots as the mock-up has
+            rgb(cr, PALETTE["line"], 0.35)
+            for gx in range(8, W, 24):
+                for gy in range(8, H, 24):
+                    cr.rectangle(gx, gy, 1, 1)
+            cr.fill()
+            lay = self.layout(W, H)
+            if not lay:
+                self.text(cr, T("No compositor connected"), 30, 30, 12, "muted")
+                return
+            sel = self.win.selected_app()
+            self.rects = lay
+            for m, r in lay:
+                self.draw_monitor(cr, m, r, sel)
+            self.draw_drag(cr)
+            cw = min(380, W - 2 * self.PAD)    # a narrow canvas: the caption ends in «…», it does not run out
+            self.text(cr, T("scale 1 : %s · real size of each monitor", ("%.1f" % (1 / self.scale)).rstrip("0").rstrip(".")),
+                      W - cw - self.PAD, H - 22, 8, "dim", w=cw, align="right")
+            orphans = self.win.orphans()
+            if orphans:
+                self.text(cr, "⚠ " + T("%d app(s) point to a monitor that is not connected.", len(orphans)), self.PAD, H - 22, 8, "amber")
+
+        def draw_monitor(self, cr, m, r, sel):
+            x, y, w, h = r
+            key = self.mkey(m)
+            desk = self.shown_desktop(m)
+            is_sel_mon = sel is not None and self.win.monitor_of(sel) is m
+            # header: name, size, desktop selector
+            name = mon_label(m.get("description") or m.get("name", "?"))
+            dup = [o for o in self.monitors() if mon_label(o.get("description") or o.get("name", "")) == name]
+            if len(dup) > 1:
+                name += " · " + m.get("name", "")
+            res = "%dx%d · %s" % (m.get("width", 0), m.get("height", 0), aspect_label(*logical_size(m)))
+            hy = (y + h + 4) if key in self.below else (y - self.HEAD)
+            lw, _ = self.text(cr, name, x, hy + 2, 10, "text", True, w=w)
+            if lw + 12 + 8 * len(res) * 0.72 < w:
+                self.text(cr, res, x + w - 8 * len(res) * 0.72 - 2, hy + 5, 8, "muted")
+            sz = max(10, min(24, (w + 3) / 10.0 - 3))
+            sx = x
+            used = {app_desktop(a) for a in self.win.apps_on(m)}
+            for i in range(10):
+                d = (i + 1) % 10 or 10     # 1..9 then 0 = desktop 10
+                label = str((i + 1) % 10)
+                bx = sx + i * (sz + 3)
+                by = hy + 19
+                rounded(cr, bx, by, sz, 20, 3)
+                if d == desk:
+                    rgb(cr, PALETTE["accent"])
+                    cr.fill()
+                else:
+                    rgb(cr, PALETTE["line"])
+                    cr.set_line_width(1)
+                    cr.stroke()
+                self.text(cr, label, bx, by + 2, 9, "bg" if d == desk else "muted", w=sz, align="center")
+                if d in used:
+                    rgb(cr, PALETTE["bg"] if d == desk else PALETTE["amber"])
+                    cr.arc(bx + sz / 2, by + 17, 1.6, 0, 6.3)
+                    cr.fill()
+                self.hits.append((bx, by, sz, 20, "desk", (key, d)))
+            # frame, bar strip
+            rounded(cr, x, y, w, h, 6)
+            rgb(cr, "#04081a")
+            cr.fill_preserve()
+            rgb(cr, PALETTE["accent"] if is_sel_mon else PALETTE["line"])
+            cr.set_line_width(2 if is_sel_mon else 1.5)
+            cr.stroke()
+            ux, uy, uw, uh = self.usable(m, r)
+            self.areas[key] = (ux, uy, uw, uh)
+            if uy > y + 1:
+                rgb(cr, PALETTE["row"], 0.6)
+                cr.rectangle(x + 2, y + 2, w - 4, max(0, uy - y - 2))
+                cr.fill()
+            # apps of this desktop
+            apps = [a for a in self.win.apps_on(m) if app_desktop(a) == desk]
+            tiles = [a for a in apps if app_mode(a) == "tile"]
+            fulls = [a for a in apps if app_mode(a) == "fullscreen"]
+            floats = [a for a in apps if app_mode(a) == "float"]
+            rects = tile_rects(len(tiles), (ux + 4, uy + 4, uw - 8, uh - 8))
+            for a, rc in zip(tiles, rects):
+                self.draw_card(cr, a, (rc[0] + 3, rc[1] + 3, rc[2] - 6, rc[3] - 6), sel, "tile")
+            if tiles:
+                self.text(cr, "%s %s" % (T("tile"), "50/50" if len(tiles) == 2 else ""), ux + uw - 140, uy + uh - 20, 8, "dim", w=130, align="right")
+            for a in fulls:
+                self.draw_card(cr, a, (ux, uy, uw, uh), sel, "fullscreen")
+            order = sorted(floats, key=lambda a: a is sel)
+            for a in order:
+                g = parse_geometry(a.get("geometry")) or [10, 10, 50, 50]
+                rc = (ux + g[0] / 100 * uw, uy + g[1] / 100 * uh, g[2] / 100 * uw, g[3] / 100 * uh)
+                self.draw_card(cr, a, rc, sel, "float")
+
+        def draw_card(self, cr, a, rc, sel, mode):
+            x, y, w, h = rc
+            on = a.get("enabled", "yes").lower() != "no"
+            selected = a is sel
+            if w < 6 or h < 6:
+                return
+            if mode in ("float", "ghost") and on:       # shadow
+                rounded(cr, x + 3, y + 5, w, h, 7)
+                rgb(cr, "#000000", 0.35)
+                cr.fill()
+            rounded(cr, x, y, w, h, 7)
+            rgb(cr, PALETTE["card_hi"] if selected else PALETTE["card"], 1.0 if on else 0.25)
+            cr.fill_preserve()
+            if not on:
+                cr.set_dash([4, 3])
+            rgb(cr, PALETTE["accent"] if selected else PALETTE["line"], 1.0 if on else 0.6)
+            cr.set_line_width(2 if selected else 1)
+            cr.stroke()
+            cr.set_dash([])
+            # icon, name, sub
+            alpha_name = "text" if on else "dim"
+            ic = icon_color(a.name)
+            rounded(cr, x + 10, y + 10, 22, 22, 5)
+            rgb(cr, ic, 1.0 if on else 0.3)
+            cr.fill()
+            self.text(cr, (display_name(a.name)[:1] or "?").upper(), x + 10, y + 13, 10, "#060b1e", True, w=22, align="center")
+            if w > 70:
+                self.text(cr, display_name(a.name), x + 40, y + 12, 10, alpha_name, True, w=max(10, w - 90))
+            idx = self.win.cfg.apps.index(a) + 1
+            if w > 100:
+                self.text(cr, "#%d" % idx, x + w - 44, y + 12, 8, "dim", w=34, align="right")
+            sub = T(app_mode(a))
+            if app_mode(a) == "float":
+                sub += " " + (a.get("geometry") or "")
+            if on and a.get("single", "").lower() == "yes" and app_mode(a) == "float":
+                sub += " · single"
+            if h > 46:
+                self.text(cr, sub, x + 10, y + 38, 8, "muted" if on else "dim", w=max(10, w - 20))
+            self.hits.append((x, y, w, h, "app", a))
+            if selected and mode == "float":
+                for hx, hy, hd in ((x, y, "nw"), (x + w / 2, y, "n"), (x + w, y, "ne"), (x, y + h / 2, "w"), (x + w, y + h / 2, "e"),
+                                   (x, y + h, "sw"), (x + w / 2, y + h, "s"), (x + w, y + h, "se")):
+                    self.hits.append((hx - 6, hy - 6, 12, 12, "handle", (a, hd)))
+                    rgb(cr, PALETTE["bg"])
+                    cr.rectangle(hx - 3, hy - 3, 6, 6)
+                    cr.fill_preserve()
+                    rgb(cr, PALETTE["accent"])
+                    cr.set_line_width(1.5)
+                    cr.stroke()
+                g = parse_geometry(a.get("geometry"))
+                if g and w > 90 and h > 40:
+                    label = "%s × %s %%" % (fmt_num(g[2]), fmt_num(g[3]))
+                    rounded(cr, x + w - 96, y + h - 26, 84, 18, 3)
+                    rgb(cr, PALETTE["accent"])
+                    cr.fill()
+                    self.text(cr, label, x + w - 96, y + h - 25, 8, "bg", True, w=84, align="center")
+
+        # -- drag: move between monitors/desktops, move and resize floating cards --
+        CURSORS = {"nw": "nw-resize", "n": "n-resize", "ne": "ne-resize", "w": "w-resize", "e": "e-resize", "sw": "sw-resize", "s": "s-resize", "se": "se-resize"}
+
+        def hit_at(self, x, y, kinds=None):
+            for hx, hy, hw, hh, kind, data in reversed(self.hits):
+                if (kinds is None or kind in kinds) and hx <= x <= hx + hw and hy <= y <= hy + hh:
+                    return kind, data, (hx, hy, hw, hh)
+            return None
+
+        def on_motion(self, ctl, x, y):
+            if self.drag:
+                return
+            h = self.hit_at(x, y, ("handle", "app"))
+            name = None
+            if h and h[0] == "handle":
+                name = self.CURSORS[h[1][1]]
+            elif h:
+                name = "grab"
+            self.set_cursor_from_name(name)
+
+        def monitor_at(self, x, y):
+            for m, r in self.rects:
+                if r[0] <= x <= r[0] + r[2] and r[1] <= y <= r[1] + r[3]:
+                    return m
+            return None
+
+        def target_at(self, x, y):
+            """(monitor, desktop) under the pointer: a desktop chip or a monitor frame."""
+            h = self.hit_at(x, y, ("desk",))
+            if h:
+                key, d = h[1]
+                m = next((m for m, _ in self.rects if self.mkey(m) == key), None)
+                if m is not None:
+                    return m, d
+            m = self.monitor_at(x, y)
+            if m is not None:
+                return m, self.shown_desktop(m)
+            return None
+
+        def on_drag_begin(self, gesture, x, y):
+            h = self.hit_at(x, y, ("handle", "app"))
+            self.drag = None
+            if not h:
+                return
+            kind, data, box = h
+            if kind == "handle":
+                a, d = data
+                g = parse_geometry(a.get("geometry"))
+                m = self.win.monitor_of(a)
+                if not g or m is None:
+                    return
+                self.drag = {"kind": "resize", "app": a, "dir": d, "g0": list(g), "area": self.areas[self.mkey(m)], "x0": x, "y0": y, "moved": False}
+            else:
+                a = data
+                self.win.select_app(a)
+                m = self.win.monitor_of(a)
+                g = parse_geometry(a.get("geometry"))
+                self.drag = {"kind": "move", "app": a, "box": box, "x0": x, "y0": y, "px": x, "py": y, "g0": list(g) if g else None,
+                             "mon0": m, "desk0": app_desktop(a), "target": None, "moved": False, "live": False}
+
+        def on_drag_update(self, gesture, dx, dy):
+            d = self.drag
+            if not d:
+                return
+            if abs(dx) + abs(dy) < 4 and not d["moved"]:
+                return
+            d["moved"] = True
+            a = d["app"]
+            if d["kind"] == "resize":
+                ux, uy, uw, uh = d["area"]
+                ddx, ddy = dx / uw * 100, dy / uh * 100
+                x, y, w, h = d["g0"]
+                dr = d["dir"]
+                if "e" in dr:
+                    w = w + ddx
+                if "w" in dr:
+                    x, w = x + ddx, w - ddx
+                if "s" in dr:
+                    h = h + ddy
+                if "n" in dr:
+                    y, h = y + ddy, h - ddy
+                w, h = max(5, w), max(5, h)
+                if "w" in dr:
+                    x = d["g0"][0] + d["g0"][2] - w
+                if "n" in dr:
+                    y = d["g0"][1] + d["g0"][3] - h
+                x, y = max(0, min(100 - w, x)), max(0, min(100 - h, y))
+                w, h = min(w, 100 - x), min(h, 100 - y)
+                self.win.set_geometry_live(a, [round(x), round(y), round(w), round(h)])
+                return
+            px, py = d["x0"] + dx, d["y0"] + dy
+            d["px"], d["py"] = px, py
+            tgt = self.target_at(px, py)
+            d["target"] = tgt
+            same = tgt is not None and tgt[0] is d["mon0"] and tgt[1] == d["desk0"]
+            if same and app_mode(a) == "float" and d["g0"]:
+                ux, uy, uw, uh = self.areas[self.mkey(tgt[0])]
+                x, y, w, h = d["g0"]
+                nx = max(0, min(100 - w, x + dx / uw * 100))
+                ny = max(0, min(100 - h, y + dy / uh * 100))
+                d["live"] = True
+                self.win.set_geometry_live(a, [round(nx), round(ny), w, h])
+            else:
+                d["live"] = False
+            self.queue_draw()
+
+        def on_drag_end(self, gesture, dx, dy):
+            d, self.drag = self.drag, None
+            self.queue_draw()
+            if not d or d["kind"] != "move":
+                return
+            # A card press selects immediately. Only open on a stationary
+            # release so unfolding the panel cannot move a drop target.
+            if not d["moved"]:
+                if abs(dx) + abs(dy) < 4 and d["app"] is self.win.sel:
+                    self.win.open_detail()
+                return
+            tgt = d["target"]
+            a = d["app"]
+            if tgt is None or d["live"]:
+                return
+            m, desk = tgt
+            geom = None
+            if app_mode(a) == "float":
+                g = d["g0"] or [10, 10, 50, 50]
+                ux, uy, uw, uh = self.areas[self.mkey(m)]
+                if self.monitor_at(d["px"], d["py"]) is m:
+                    x = (d["px"] - ux) / uw * 100 - g[2] / 2
+                    y = (d["py"] - uy) / uh * 100 - 5
+                    g = [round(max(0, min(100 - g[2], x))), round(max(0, min(100 - g[3], y))), g[2], g[3]]
+                geom = g
+            self.win.drop_app(a, m, desk, geom)
+
+        def drop_hint(self, d):
+            tgt = d["target"]
+            a = d["app"]
+            if tgt is None:
+                return T("Drop on a monitor or a desktop number")
+            m, desk = tgt
+            mode = app_mode(a)
+            txt = T("Drop on %s · desk %d · %s", mon_label(m.get("description") or m.get("name", "?")), desk, T(mode))
+            if mode == "tile":
+                n = len([o for o in self.win.apps_on(m) if app_desktop(o) == desk and app_mode(o) == "tile" and o is not a]) + 1
+                txt += "\n" + (T("%s takes the whole screen", display_name(a.name)) if n == 1 else
+                              T("%s goes to %d %%", display_name(a.name), 50) if n == 2 else T("%d tiled apps", n))
+            return txt
+
+        def draw_drag(self, cr):
+            d = self.drag
+            if not d or d["kind"] != "move" or not d["moved"]:
+                return
+            tgt = d["target"]
+            if tgt is not None:
+                m, desk = tgt
+                r = next(r for mm, r in self.rects if mm is m)
+                rounded(cr, r[0] - 2, r[1] - 2, r[2] + 4, r[3] + 4, 8)
+                rgb(cr, PALETTE["accent"])
+                cr.set_line_width(2)
+                cr.set_dash([6, 4])
+                cr.stroke()
+                cr.set_dash([])
+                for hx, hy, hw, hh, kind, data in self.hits:
+                    if kind == "desk" and data == (self.mkey(m), desk):
+                        rounded(cr, hx - 2, hy - 2, hw + 4, hh + 4, 4)
+                        rgb(cr, PALETTE["accent"])
+                        cr.set_line_width(2)
+                        cr.stroke()
+            if not d["live"]:
+                bx, by, bw, bh = d["box"]
+                bw, bh = min(bw, 150), min(bh, 70)
+                gx, gy = d["px"] - bw / 2, d["py"] - 14
+                self.draw_card(cr, d["app"], (gx, gy, bw, bh), d["app"], "ghost")
+                self.hits = [h for h in self.hits if h[1] != gx]   # the ghost is not a target
+            hint = self.drop_hint(d).split("\n")
+            wid = max(len(l) for l in hint) * 7 + 20
+            hx = max(6, min(self.get_width() - wid - 6, d["px"] + 16))
+            hy = max(6, min(self.get_height() - 24 - 16 * len(hint), d["py"] + 22))
+            rounded(cr, hx, hy, wid, 12 + 16 * len(hint), 6)
+            rgb(cr, "#0c1330", 0.96)
+            cr.fill_preserve()
+            rgb(cr, PALETTE["accent"])
+            cr.set_line_width(1)
+            cr.stroke()
+            for i, l in enumerate(hint):
+                self.text(cr, l, hx + 10, hy + 6 + 16 * i, 9, "text" if i == 0 else "muted", i == 0)
+
+        # -- input --
+        def on_click(self, gesture, n, x, y):
+            # A click on the canvas ends the editing of a field: keys go to the app again.
+            self.win.leave_field()
+            for hx, hy, hw, hh, kind, data in reversed(self.hits):
+                if hx <= x <= hx + hw and hy <= y <= hy + hh:
+                    if kind == "desk":
+                        self.view[data[0]] = data[1]
+                        self.queue_draw()
+                    elif kind == "app":
+                        self.win.select_app(data)
+                    return
+
+    # ------------------------------------------------------------- window ---
+    class Win(Gtk.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="Snapboot")
+            self.picker = None   # the "+ Add app" dialog while it is open
+            self.importer = None  # the Import… dialog while it is open
+            w, h = 1520, 900
+            want = os.environ.get("SNAPBOOT_UI_SIZE", "").lower()
+            if want:
+                try:
+                    w, h = [int(v) for v in want.split("x")]
+                except ValueError:
+                    want = ""
+            # Before the window exists: ask the compositor to open it floating and centred,
+            # so it never takes a tile and reshuffles the windows a capture would read. On
+            # Wayland, start at the size it chose so nothing reflows when it maps.
+            rc, out, _ = run_cli(["ui-window"] + ([want] if want else []), timeout=10)
+            m = re.fullmatch(r"(\d+)x(\d+)", out.strip()) if rc == 0 else None
+            if m and not want and "Wayland" in type(Gdk.Display.get_default()).__name__:
+                w, h = int(m.group(1)), int(m.group(2))
+            self.set_default_size(w, h)
+            self.path = config_path()
+            self.first_run = not os.path.exists(self.path)
+            self.sys = None          # 'snapboot status --json', read in the background
+            self.sys_widgets = {"autostart": [], "bar": []}
+            self.sys_busy = False
+            self.cfg = Config(self.read_file())
+            self.saved_text = self.cfg.dump()
+            self.mons = read_monitors()
+            self.refresh_canvas_monitors()
+            self.sel = self.cfg.apps[0] if self.cfg.apps else None
+            self.trial = None
+            self.trial_rows = []
+            self.trial_sel = 0
+            self.status_of = {}
+            self.rows = {}
+            self.loading = False
+            self.geom_memory = {}
+            self.busy = False
+            self.build()
+            self.rebuild_list()
+            self.refresh_all()
+            self.connect("close-request", self.on_close)
+            kc = Gtk.EventControllerKey()
+            kc.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            kc.connect("key-pressed", self.on_key_pressed)
+            self.add_controller(kc)
+            GLib.idle_add(lambda: self.set_focus(None) or False)
+            self.refresh_system()
+            if os.environ.get("SNAPBOOT_UI_AUTORUN"):
+                GLib.timeout_add(700, self.autorun_start)
+
+        # ---- file ----
+        def read_file(self):
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    return f.read()
+            except OSError:
+                return ""
+
+        def dirty(self):
+            return self.cfg.dump() != self.saved_text
+
+        def save(self):
+            if not self.dirty():
+                return True
+            try:
+                save_text(self.path, self.cfg.dump())
+            except OSError as e:
+                self.toast(T("Cannot save: %s", e))
+                return False
+            self.saved_text = self.cfg.dump()
+            self.refresh_title()
+            self.toast(T("Saved to %s", self.path))
+            return True
+
+        def reload(self):
+            self.cfg = Config(self.read_file())
+            self.saved_text = self.cfg.dump()
+            self.mons = read_monitors()
+            self.refresh_canvas_monitors()
+            self.sel = self.cfg.apps[0] if self.cfg.apps else None
+            self.trial = None
+            self.status_of = {}
+            self.rebuild_list()
+            self.refresh_all()
+
+        # ---- monitors ----
+        def refresh_canvas_monitors(self):
+            if self.mons:
+                self.cmons = self.mons
+                return
+            seen, fake = [], []
+            for a in self.cfg.apps:
+                v = a.get("monitor")
+                if v and v not in seen:
+                    seen.append(v)
+            for i, v in enumerate(seen):
+                fake.append({"name": v, "description": v, "x": i * 1920, "y": 0, "width": 1920, "height": 1080, "scale": 1,
+                             "transform": 0, "reserved": [0, 30, 0, 0]})
+            self.cmons = fake
+
+        def monitors_for_canvas(self):
+            return self.cmons
+
+        def apps_on(self, m):
+            return [a for a in self.cfg.apps if match_monitor(self.cmons, a.get("monitor")) is m]
+
+        def monitor_of(self, a):
+            return match_monitor(self.cmons, a.get("monitor"))
+
+        def orphans(self):
+            if not self.mons:
+                return []
+            return [a for a in self.cfg.apps if match_monitor(self.mons, a.get("monitor")) is None]
+
+        def mon_names(self):
+            base = [mon_label(m["description"]) for m in self.mons]
+            return [b + " · " + m["name"] if base.count(b) > 1 else b for b, m in zip(base, self.mons)]
+
+        def mon_order(self):
+            return sorted(self.cmons, key=lambda m: (m["x"], m["y"]))
+
+        def selected_app(self):
+            return self.sel
+
+        # ---- build ----
+        def build(self):
+            self.toasts = Adw.ToastOverlay()
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            root.add_css_class("snap-root")
+            self.pages = Gtk.Stack()
+            self.pages.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+            # Rows that wrap (toolbar, key hints) grow taller when the window is narrow: the page
+            # then scrolls up and down instead of asking for more height than the screen has.
+            self.pages.add_named(self.page_scroll(root), "main")
+            self.pages.add_named(self.page_scroll(self.build_welcome()), "welcome")
+            self.pages.set_visible_child_name("welcome" if self.first_run else "main")
+            self.toasts.set_child(self.pages)
+            self.set_child(self.toasts)
+            # header bar
+            hb = Gtk.HeaderBar()
+            tb = Gtk.Box(spacing=12)
+            nm = Gtk.Label(label="Snapboot")
+            nm.add_css_class("snap-name")
+            tb.append(nm)
+            self.version_lbl = Gtk.Label(visible=False)
+            self.version_lbl.add_css_class("snap-muted")
+            self.version_lbl.add_css_class("snap-small")
+            tb.append(self.version_lbl)
+            self.path_lbl = Gtk.Label()
+            self.path_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            set_cut_text(self.path_lbl, self.path.replace(os.path.expanduser("~"), "~"))
+            self.path_lbl.add_css_class("snap-muted")
+            tb.append(self.path_lbl)
+            self.dirty_lbl = Gtk.Label(label="")
+            self.dirty_lbl.add_css_class("snap-warn")
+            tb.append(self.dirty_lbl)
+            hb.set_title_widget(tb)
+            self.set_titlebar(hb)
+            # toolbar: the buttons go on to a second line before anything is cut
+            bar = Gtk.Box(spacing=10)
+            bar.add_css_class("snap-toolbar")
+            self.toolbar = bar
+            flow = flow_box()
+            flow.set_hexpand(True)
+            flow.set_valign(Gtk.Align.CENTER)
+            for b in (key_button("↓ " + T("Capture what is on screen"), "c", lambda: self.perform("capture")),
+                      key_button("▷ " + T("Try"), "p", lambda: self.perform("try")),
+                      key_button("⚡ " + T("Apply"), "a", lambda: self.perform("apply")),
+                      key_button(T("Save"), "Ctrl S", lambda: self.perform("save"), primary=True),
+                      key_button(T("Export…"), "e", lambda: self.perform("export")),
+                      key_button(T("Import…"), "i", lambda: self.perform("import"))):
+                flow_add(flow, b)
+            self.toolbar_flow = flow
+            self.status_lbl = Gtk.Label(label="", xalign=1)
+            self.status_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            self.status_lbl.set_hexpand(True)
+            self.status_lbl.add_css_class("snap-muted")
+            flow_add(flow, self.status_lbl)       # on the right; on a line of its own if it does not fit
+            bar.append(flow)
+            root.append(bar)
+            # three columns
+            cols = Gtk.Box()
+            cols.set_vexpand(True)
+            root.append(cols)
+            cols.append(self.build_left())
+            cols.append(self.build_center())
+            cols.append(self.build_right())
+            # key hints
+            self.hints = flow_box(18, 2)
+            self.hints.add_css_class("snap-hints")
+            root.append(self.hints)
+            self.update_hints()
+
+        def page_scroll(self, child):
+            sc = Gtk.ScrolledWindow()
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.set_propagate_natural_width(True)
+            sc.set_child(child)
+            return sc
+
+        def build_left(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            box.add_css_class("snap-left")
+            self.left_box = box
+            box.set_size_request(260, -1)
+            box.set_hexpand(False)
+            head = Gtk.Box(spacing=8)
+            head.set_margin_start(16)
+            head.set_margin_end(16)
+            head.set_margin_top(14)
+            head.set_margin_bottom(8)
+            head.append(section_label(T("APPS · START ORDER")))
+            self.count_lbl = Gtk.Label(label="0", hexpand=True, xalign=1)
+            self.count_lbl.add_css_class("snap-muted")
+            head.append(self.count_lbl)
+            box.append(head)
+            self.listbox = Gtk.ListBox()
+            self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            self.listbox.set_focusable(False)
+            self.listbox.connect("row-selected", self.on_row_selected)
+            # Activation also fires on a second click on the selected row.
+            # Selection changes and switch toggles must not open the panel.
+            self.listbox.set_activate_on_single_click(True)
+            self.listbox.connect("row-activated", self.on_row_activated)
+            sc = Gtk.ScrolledWindow(vexpand=True)
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.set_propagate_natural_width(True)   # wider when the window has room
+            sc.set_child(self.listbox)
+            box.append(sc)
+            add = Gtk.Button()
+            add.set_focusable(False)
+            ab = Gtk.Box(spacing=8)
+            ab.append(Gtk.Label(label=T("+ Add app"), hexpand=True, xalign=0))
+            ab.append(kbd_chip("n"))
+            add.set_child(ab)
+            add.set_margin_start(14)
+            add.set_margin_end(14)
+            add.set_margin_bottom(10)
+            add.connect("clicked", lambda *_: self.perform("add"))
+            box.append(add)
+            keys = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            keys.set_margin_start(16)
+            keys.set_margin_end(16)
+            keys.set_margin_top(10)
+            keys.set_margin_bottom(10)
+            for label, chips in ((T("Move up / down in the order"), ["Alt ↑", "Alt ↓"]), (T("Enable / disable"), [T("Space")]), (T("Open the detail"), ["Enter"])):
+                r = Gtk.Box(spacing=6)
+                l = fit_label(Gtk.Label(label=label, xalign=0, hexpand=True))
+                l.add_css_class("snap-muted")
+                r.append(l)
+                for c in chips:
+                    r.append(kbd_chip(c))
+                keys.append(r)
+            sep = Gtk.Separator()
+            box.append(sep)
+            box.append(keys)
+            return box
+
+        def build_center(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+            self.canvas = Canvas(self)
+            box.append(self.canvas)
+            self.drawer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
+            self.drawer.set_child(self.build_drawer())
+            box.append(self.drawer)
+            return box
+
+        def build_drawer(self):
+            d = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            d.add_css_class("snap-drawer")
+            head = flow_box(14, 4)
+            head.set_margin_start(20)
+            head.set_margin_end(20)
+            head.set_margin_top(12)
+            title = Gtk.Box(spacing=14)
+            t1 = Gtk.Label(label=T("TRIAL"))
+            t1.add_css_class("snap-section")
+            t1.add_css_class("snap-name")
+            title.append(t1)
+            sub = Gtk.Label(label="snapboot apply --dry-run · " + T("nothing is opened or moved"))
+            sub.add_css_class("snap-muted")
+            sub.set_ellipsize(Pango.EllipsizeMode.END)
+            sub.set_tooltip_text(sub.get_label())
+            sub.set_hexpand(True)
+            sub.set_xalign(0)
+            title.append(sub)
+            flow_add(head, title)
+            self.trial_summary = flow_box(14, 2)
+            flow_add(head, self.trial_summary)
+            d.append(head)
+            self.trial_list = Gtk.ListBox()
+            self.trial_list.set_selection_mode(Gtk.SelectionMode.NONE)
+            self.trial_list.set_focusable(False)
+            sc = Gtk.ScrolledWindow()
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.set_min_content_height(200)
+            sc.set_max_content_height(260)
+            sc.set_child(self.trial_list)
+            # the columns of the steps line up, and shrink together with «…» when space is short
+            self.trial_cols = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in range(3)]
+            sc.set_margin_top(8)
+            d.append(sc)
+            foot = flow_box(10, 6)
+            foot.set_margin_start(20)
+            foot.set_margin_end(20)
+            foot.set_margin_top(8)
+            foot.set_margin_bottom(10)
+            hint = fit_label(Gtk.Label(label=T("The numbers on the cards show the start order."), xalign=0, hexpand=True))
+            hint.add_css_class("snap-muted")
+            hint.add_css_class("snap-small")
+            flow_add(foot, hint)
+            flow_add(foot, key_button(T("Close trial"), "Esc", lambda: self.perform("close")))
+            flow_add(foot, key_button(T("Apply now"), "a", lambda: self.perform("apply"), primary=True))
+            d.append(foot)
+            return d
+
+        # The right panel folds into a thin strip with its button (F9); its content is never wider
+        # than RIGHT_W: long text wraps or ends in «…», and a scroll bar appears if it is too tall.
+        RIGHT_W = 350
+
+        def build_right(self):
+            box = Gtk.Box()
+            box.add_css_class("snap-right")
+            box.set_hexpand(False)
+            self.right_box = box
+            strip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            strip.add_css_class("snap-strip")
+            self.panel_btn = Gtk.Button()
+            self.panel_btn.set_focusable(False)
+            self.panel_btn.add_css_class("snap-fold")
+            self.panel_btn.connect("clicked", lambda *_: self.perform("panel"))
+            strip.append(self.panel_btn)
+            box.append(strip)
+            self.right_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT, transition_duration=150)
+            self.stack = Gtk.Stack()
+            self.stack.add_named(self.build_settings(), "settings")
+            self.stack.add_named(self.build_detail(), "detail")
+            self.stack.set_vexpand(True)
+            self.stack.set_size_request(self.RIGHT_W, -1)
+            self.right_rev.set_child(self.stack)
+            box.append(self.right_rev)
+            self.show_right(self.read_ui_state().get("right_panel", True), save=False)
+            return box
+
+        def right_open(self):
+            return self.right_rev.get_reveal_child()
+
+        def show_right(self, on, save=True):
+            if self.right_rev.get_reveal_child() != on:
+                self.right_rev.set_transition_duration(150 if save else 0)
+                self.right_rev.set_reveal_child(on)
+            self.panel_btn.set_label("›" if on else "‹")
+            self.panel_btn.set_tooltip_text(T("Hide the side panel") + " (F9)" if on else T("Show the side panel: settings, session and bar, monitors") + " (F9)")
+            if save:
+                self.write_ui_state({"right_panel": on})
+
+        # ---- what the window remembers between runs (STATE_DIR/ui.json) ----
+        def read_ui_state(self):
+            try:
+                with open(os.path.join(state_dir(), "ui.json"), encoding="utf-8") as f:
+                    st = json.load(f)
+                return st if isinstance(st, dict) else {}
+            except (OSError, ValueError):
+                return {}
+
+        def write_ui_state(self, change):
+            st = self.read_ui_state()
+            st.update(change)
+            try:
+                os.makedirs(state_dir(), exist_ok=True)
+                with open(os.path.join(state_dir(), "ui.json"), "w", encoding="utf-8") as f:
+                    json.dump(st, f)
+            except OSError:
+                pass
+
+        def field_row(self, label, widget, key=None, stacked=False):
+            """Label and field side by side; stacked=True puts the label on top, for wide controls."""
+            r = Gtk.Box(spacing=10 if not stacked else 4, orientation=Gtk.Orientation.VERTICAL if stacked else Gtk.Orientation.HORIZONTAL)
+            r.set_margin_bottom(8)
+            l = fit_label(Gtk.Label(label=label, xalign=0))
+            if not stacked:
+                l.set_size_request(110, -1)
+            l.add_css_class("snap-muted")
+            r.append(l)
+            widget.set_hexpand(True)
+            r.append(widget)
+            return r
+
+        def side_scroll(self, box):
+            sc = Gtk.ScrolledWindow()
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.set_propagate_natural_width(False)
+            sc.set_child(box)
+            return sc
+
+        def check(self, label):
+            """A checkbox whose text wraps instead of widening the panel."""
+            cb = Gtk.CheckButton()
+            cb.set_child(fit_label(Gtk.Label(label=label, xalign=0)))
+            return cb
+
+        def entry(self, placeholder="", handler=None):
+            e = Gtk.Entry()
+            e.set_placeholder_text(placeholder)
+            if handler:
+                e.connect("changed", lambda w: (not self.loading) and handler(w.get_text()))
+            return e
+
+        def build_settings(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            box.set_margin_start(20)
+            box.set_margin_end(20)
+            box.set_margin_top(14)
+            box.append(section_label(T("GENERAL SETTINGS")))
+            box.get_first_child().set_margin_bottom(12)
+            s = {}
+            s["startup_delay"] = self.entry("3", lambda v: self.set_setting("startup_delay", v))
+            s["timeout"] = self.entry("30", lambda v: self.set_setting("timeout", v))
+            s["launcher"] = self.entry("uwsm-app --", lambda v: self.set_setting("launcher", v))
+            s["fallback"] = cut_dropdown()
+            s["fallback"].connect("notify::selected", self.on_fallback)
+            for key, label in (("startup_delay", T("Start delay")), ("timeout", T("Wait per app")), ("fallback", T("Fallback monitor")), ("launcher", T("Launcher"))):
+                box.append(self.field_row(label, s[key]))
+            s["restore_focus"] = self.check(T("Give the focus back after placing"))
+            s["restore_focus"].connect("toggled", lambda w: (not self.loading) and self.set_setting("restore_focus", "" if w.get_active() else "no"))
+            box.append(s["restore_focus"])
+            note = fit_label(Gtk.Label(label=T("Automatic fallback: if a monitor is missing, its apps go to the one with the first Omarchy desktops."), xalign=0))
+            note.add_css_class("snap-muted")
+            note.add_css_class("snap-small")
+            note.set_margin_top(12)
+            box.append(note)
+            sl = section_label(T("SESSION AND BAR"))
+            sl.set_margin_top(22)
+            sl.set_margin_bottom(6)
+            box.append(sl)
+            box.append(self.build_system_box())
+            ml = section_label(T("DETECTED MONITORS"))
+            ml.set_margin_top(24)
+            ml.set_margin_bottom(10)
+            box.append(ml)
+            self.mon_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.append(self.mon_box)
+            self.s_widgets = s
+            tip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True, valign=Gtk.Align.END)
+            for txt in (T("Move an app: drag it to another monitor or desktop number, or select it and use ← → for the monitor and 1…0 for the desktop."),
+                        T("Floating: drag the edges, or Shift + arrows to resize by 5 %, Ctrl + arrows to move.")):
+                l = fit_label(Gtk.Label(label=txt, xalign=0))
+                l.add_css_class("snap-muted")
+                l.add_css_class("snap-small")
+                tip.append(l)
+            tip.set_margin_bottom(14)
+            tip.set_margin_top(18)
+            box.append(tip)
+            return self.side_scroll(box)
+
+        # ---- login start and bar icon (same switches on the welcome page) ----
+        def build_system_box(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            for kind, title in (("autostart", T("Start at login")), ("bar", T("Icon in the bar"))):
+                r = Gtk.Box(spacing=10)
+                lab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+                t1 = fit_label(Gtk.Label(label=title, xalign=0))
+                lab.append(t1)
+                note = fit_label(Gtk.Label(label=T("Checking…"), xalign=0))
+                note.add_css_class("snap-muted")
+                note.add_css_class("snap-small")
+                lab.append(note)
+                r.append(lab)
+                sw = Gtk.Switch(valign=Gtk.Align.CENTER)
+                sw.set_sensitive(False)
+                sw.connect("state-set", self.on_system_switch, kind)
+                r.append(sw)
+                r.set_margin_bottom(6)
+                box.append(r)
+                self.sys_widgets[kind].append((sw, note))
+            return box
+
+        def refresh_system(self, after=None):
+            def work():
+                rc, out, _ = run_cli(["status", "--json"], timeout=30)
+                try:
+                    st = json.loads(out) if rc == 0 else None
+                except ValueError:
+                    st = None
+                GLib.idle_add(finish, st)
+
+            def finish(st):
+                self.sys = st
+                self.show_system()
+                if after:
+                    after()
+                return False
+            import threading
+            threading.Thread(target=work, daemon=True).start()
+
+        def show_system(self):
+            st = self.sys or {}
+            if st.get("version"):
+                self.version_lbl.set_label("v" + st["version"])
+                self.version_lbl.set_visible(True)
+            home = os.path.expanduser("~")
+            auto, bar = st.get("autostart") or {}, st.get("bar") or {}
+            for kind, d in (("autostart", auto), ("bar", bar)):
+                on = bool(d.get("installed"))
+                if not st:
+                    ok, note = False, T("Cannot read the state (snapboot status).")
+                elif kind == "autostart":
+                    ok = bool(d.get("file"))
+                    f = (d.get("file") or "").replace(home, "~")
+                    note = (T("Line in %s", f) if on else T("Adds one line to %s", f)) if ok else T("No supported window manager.")
+                elif d.get("kind") == "catalog":
+                    ok, note = False, T("Managed by Omarchy plugins.")
+                else:
+                    ok = bool(d.get("kind"))
+                    where = {"shell": T("Omarchy bar"), "waybar": "Waybar"}.get(d.get("kind"), "")
+                    note = (T("Shown in the %s; it opens the menu.", where) if on else T("Adds an icon to the %s.", where)) if ok else T("No Omarchy bar or Waybar found.")
+                for sw, lbl in self.sys_widgets[kind]:
+                    self.loading_sys = True
+                    sw.set_active(on)
+                    sw.set_state(on)
+                    self.loading_sys = False
+                    sw.set_sensitive(ok and not self.sys_busy)
+                    lbl.set_label(note)
+
+        def on_system_switch(self, sw, want, kind):
+            if getattr(self, "loading_sys", False):
+                return False
+            if self.sys_busy:
+                return True
+            args = ["install" if want else "uninstall"] + (["--bar"] if kind == "bar" else [])
+            self.sys_busy = True
+            for w, _ in self.sys_widgets["autostart"] + self.sys_widgets["bar"]:
+                w.set_sensitive(False)
+
+            def work():
+                res = run_cli(args, timeout=60)
+                GLib.idle_add(finish, res)
+
+            def finish(res):
+                rc, out, err = res
+                lines = [l for l in (out + "\n" + err).strip().splitlines() if l.strip()]
+                self.toast((lines[-1] if lines else T("Done.")) if rc == 0 else T("Failed") + ": " + (lines[-1] if lines else str(rc)))
+                self.sys_busy = False
+                self.refresh_system()      # show the real state, whatever happened
+                return False
+            import threading
+            threading.Thread(target=work, daemon=True).start()
+            return True                   # the switch moves when the real state comes back
+
+        # ---- first run: no snapboot.conf yet ----
+        def build_welcome(self):
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, spacing=14)
+            outer.add_css_class("snap-root")
+            outer.set_size_request(560, -1)
+            img = Gtk.Image.new_from_icon_name("snapboot")
+            img.set_pixel_size(96)
+            outer.append(img)
+            t = Gtk.Label(label=T("Welcome to Snapboot"))
+            t.add_css_class("title-1")
+            outer.append(t)
+            sub = Gtk.Label(label=T("Snapboot opens your apps at login and puts each one on its monitor and desktop. There is no configuration yet: how do you want to start?"), wrap=True, justify=Gtk.Justification.CENTER)
+            sub.set_max_width_chars(60)
+            sub.add_css_class("snap-muted")
+            outer.append(sub)
+            btns = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+            btns.set_margin_top(10)
+            self.w_capture = Gtk.Button(label=T("Capture what is on screen"))
+            self.w_capture.add_css_class("snap-primary")
+            self.w_capture.add_css_class("pill")
+            self.w_capture.connect("clicked", lambda b: self.welcome_capture())
+            self.w_empty = Gtk.Button(label=T("Start empty"))
+            self.w_empty.add_css_class("pill")
+            self.w_empty.connect("clicked", lambda b: self.welcome_empty())
+            btns.append(self.w_capture)
+            btns.append(self.w_empty)
+            outer.append(btns)
+            hint = Gtk.Label(label=T("Capture: open your apps where you want them first; every window on screen is saved."), wrap=True, justify=Gtk.Justification.CENTER)
+            hint.set_max_width_chars(60)
+            hint.add_css_class("snap-muted")
+            hint.add_css_class("snap-small")
+            outer.append(hint)
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            card.add_css_class("snap-card")
+            card.set_margin_top(18)
+            card.append(self.build_system_box())
+            outer.append(card)
+            return outer
+
+        def welcome_done(self):
+            self.first_run = False
+            self.pages.set_visible_child_name("main")
+            GLib.idle_add(lambda: self.set_focus(None) or False)
+
+        def welcome_capture(self):
+            def done(rc, out, err):
+                if rc != 0 or not os.path.exists(self.path):
+                    self.toast(T("Capture failed") + ": " + ((err or out).strip().splitlines() or [""])[-1])
+                    return
+                self.reload()
+                self.welcome_done()
+                self.toast((out.strip().splitlines() or [T("Done.")])[0])
+            self.run_async(T("Capturing…"), ["capture"], {}, done)
+
+        def welcome_empty(self):
+            text = "# " + T("Snapboot: the apps to open at login and where each one goes.") + "\n" \
+                   "# " + T("Edit it with «snapboot ui»; «snapboot example» shows every option.") + "\n\n[settings]\n"
+            try:
+                save_text(self.path, text)
+            except OSError as e:
+                self.toast(T("Cannot save: %s", e))
+                return
+            self.reload()
+            self.welcome_done()
+            self.toast(T("Saved to %s", self.path))
+
+        def build_detail(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            box.set_margin_start(20)
+            box.set_margin_end(20)
+            box.set_margin_top(14)
+            head = Gtk.Box()
+            self.settings_btn = key_button("‹ " + T("Settings"), "", self.close_detail)
+            self.settings_btn.add_css_class("flat")
+            head.append(self.settings_btn)
+            self.pos_lbl = Gtk.Label(label="", hexpand=True, xalign=1)
+            self.pos_lbl.add_css_class("snap-muted")
+            self.pos_lbl.add_css_class("snap-small")
+            head.append(self.pos_lbl)
+            head.set_margin_bottom(12)
+            box.append(head)
+            title = section_label(T("APP DETAILS"))
+            title.set_margin_bottom(8)
+            box.append(title)
+            d = {}
+            d["name"] = self.entry("", self.on_name)
+            d["command"] = self.entry("", lambda v: self.set_field("command", v))
+            d["url"] = self.entry(T("browser: page to open"), lambda v: self.set_field("url", v))
+            d["class"] = self.entry("^app$", lambda v: self.set_field("class", v))
+            d["title"] = self.entry(T("optional"), lambda v: self.set_field("title", v))
+            d["monitor"] = cut_dropdown()
+            d["monitor"].connect("notify::selected", self.on_monitor_dd)
+            for key, label in (("name", T("Name")), ("command", T("Command")), ("url", "URL"), ("class", T("Class")), ("title", T("Title")), ("monitor", T("Monitor"))):
+                row = self.field_row(label, d[key], stacked=(key == "url"))
+                box.append(row)
+                if key == "url":
+                    # only browser windows open a page; one without it gets a warning
+                    d["urlrow"] = row
+                    d["urlnote"] = fit_label(Gtk.Label(label=T("This window opens without a page. Add the URL it should open."), xalign=0))
+                    d["urlnote"].add_css_class("snap-warn")
+                    d["urlnote"].add_css_class("snap-small")
+                    d["urlnote"].set_margin_bottom(6)
+                    box.append(d["urlnote"])
+                if key == "class":
+                    # the class of an app picked from the list may be a guess (web apps, no StartupWMClass)
+                    d["classnote"] = fit_label(Gtk.Label(label=T("The class is a guess: if the window is not placed, open the app and use Capture to get the real one."), xalign=0))
+                    d["classnote"].add_css_class("snap-warn")
+                    d["classnote"].add_css_class("snap-small")
+                    d["classnote"].set_margin_bottom(6)
+                    box.append(d["classnote"])
+            # desktop 1..0
+            dbox = Gtk.Box(spacing=2)
+            d["desks"] = []
+            for i in range(10):
+                b = Gtk.ToggleButton(label=str((i + 1) % 10))
+                b.add_css_class("snap-seg")
+                b.set_focusable(False)
+                b.connect("toggled", self.on_desk_toggle, (i + 1))
+                dbox.append(b)
+                d["desks"].append(b)
+            box.append(self.field_row(T("Desktop"), dbox, stacked=True))
+            mbox = flow_box(2, 2)
+            d["modes"] = {}
+            for mode in ("tile", "float", "fullscreen"):
+                b = Gtk.ToggleButton(label=T(mode))
+                b.add_css_class("snap-seg")
+                b.set_focusable(False)
+                b.connect("toggled", self.on_mode_toggle, mode)
+                flow_add(mbox, b)
+                d["modes"][mode] = b
+            box.append(self.field_row(T("Mode"), mbox, stacked=True))
+            # two columns, each name above its field: it fits the panel at any width
+            grid = Gtk.Grid(column_spacing=8, row_spacing=2, column_homogeneous=True)
+            d["geo"] = []
+            for i, lab in enumerate(("x", "y", T("width"), T("height"))):
+                sb = Gtk.SpinButton.new_with_range(0, 100, 1)
+                sb.set_digits(1)
+                sb.set_width_chars(4)
+                sb.set_hexpand(True)
+                sb.connect("value-changed", self.on_geo)
+                gl = Gtk.Label(label=lab, xalign=0)
+                gl.add_css_class("snap-small")
+                gl.add_css_class("snap-muted")
+                grid.attach(gl, i % 2, (i // 2) * 2, 1, 1)
+                grid.attach(sb, i % 2, (i // 2) * 2 + 1, 1, 1)
+                d["geo"].append(sb)
+            box.append(self.field_row(T("Position and size"), grid, stacked=True))
+            d["timeout"] = self.entry("30 " + T("(general)"), lambda v: self.set_field("timeout", v))
+            box.append(self.field_row(T("Max wait"), d["timeout"]))
+            for key, label, code in (("enabled", T("Enabled"), "enabled"), ("single", T("Reuse if already open"), "single"), ("place", T("Place the window"), "place")):
+                r = Gtk.Box(spacing=8)
+                cb = self.check(label)
+                cb.set_hexpand(True)
+                cb.connect("toggled", self.on_check, key)
+                r.append(cb)
+                k = Gtk.Label(label=code)
+                k.add_css_class("snap-dim")
+                r.append(k)
+                r.set_margin_bottom(4)
+                box.append(r)
+                d[key] = cb
+            pl = section_label(T("HOW IT LOOKS IN THE FILE"))
+            pl.set_margin_top(14)
+            pl.set_margin_bottom(8)
+            box.append(pl)
+            d["preview"] = fit_label(Gtk.Label(label="", xalign=0, selectable=False))
+            d["preview"].add_css_class("snap-code")
+            box.append(d["preview"])
+            foot = flow_box(8, 6)
+            foot.set_vexpand(True)
+            foot.set_valign(Gtk.Align.END)
+            foot.set_margin_top(12)
+            foot.set_margin_bottom(12)
+            for b in (key_button(T("Duplicate"), "", lambda: self.perform("duplicate")),
+                      key_button(T("Remove"), "Del", lambda: self.perform("remove")),
+                      key_button(T("Close"), "Esc", lambda: self.perform("close"))):
+                flow_add(foot, b)
+            box.append(foot)
+            self.d = d
+            return self.side_scroll(box)
+
+        # ---- list ----
+        def row_texts(self, a):
+            mon = a.get("monitor")
+            m = match_monitor(self.cmons, mon)
+            ml = mon_label(m["description"]) if m else (mon_label(mon) if mon else "?")
+            d = app_desktop(a)
+            return display_name(a.name), "%s · %s %s · %s" % (ml, T("desk"), d if d else "?", T(app_mode(a)))
+
+        def rebuild_list(self):
+            self.loading = True
+            while True:
+                r = self.listbox.get_first_child()
+                if r is None:
+                    break
+                self.listbox.remove(r)
+            self.rows = {}
+            for i, a in enumerate(self.cfg.apps):
+                self.listbox.append(self.make_row(a, i))
+            self.loading = False
+            self.select_row_of(self.sel)
+            self.count_lbl.set_label(str(len(self.cfg.apps)))
+
+        def make_row(self, a, i):
+            row = Gtk.ListBoxRow()
+            row.add_css_class("snap-app")
+            row.set_focusable(False)
+            box = Gtk.Box(spacing=8)
+            grip = Gtk.Label(label="⠿")
+            grip.add_css_class("snap-dim")
+            box.append(grip)
+            idx = Gtk.Label(label=str(i + 1))
+            idx.add_css_class("snap-muted")
+            idx.set_size_request(18, -1)
+            box.append(idx)
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+            top = Gtk.Box(spacing=8)
+            name = cut_label(Gtk.Label(xalign=0), 20)
+            name.add_css_class("snap-name")
+            top.append(name)
+            pill = Gtk.Label()
+            top.append(pill)
+            v.append(top)
+            sub = Gtk.Label(xalign=0)
+            sub.add_css_class("snap-muted")
+            sub.add_css_class("snap-small")
+            sub.set_ellipsize(Pango.EllipsizeMode.END)
+            sub.set_max_width_chars(28)
+            v.append(sub)
+            box.append(v)
+            sw = Gtk.Switch(valign=Gtk.Align.CENTER)
+            sw.set_focusable(False)
+            sw.connect("state-set", lambda w, st, a=a: self.on_switch(a, st))
+            box.append(sw)
+            row.set_child(box)
+            row._app = a
+            self.rows[a] = (row, idx, name, sub, sw, pill)
+            self.update_row(a, i)
+            return row
+
+        def update_row(self, a, i=None):
+            row, idx, name, sub, sw, pill = self.rows[a]
+            if i is None:
+                i = self.cfg.apps.index(a)
+            n, s = self.row_texts(a)
+            set_cut_text(name, n)
+            set_cut_text(sub, s)
+            idx.set_label(str(i + 1))
+            on = a.get("enabled", "yes").lower() != "no"
+            if sw.get_active() != on:
+                self.loading = True
+                sw.set_active(on)
+                self.loading = False
+            (row.remove_css_class if on else row.add_css_class)("snap-off")
+            st = self.status_of.get(a.name)
+            for c in ("snap-pill", "snap-pill-err"):
+                pill.remove_css_class(c)
+            pill.set_label("")
+            if st != "error" and needs_url(a):
+                pill.set_label("⚠ " + T("No URL"))
+                pill.add_css_class("snap-pill")
+            elif st in ("warning", "error"):
+                pill.set_label(T("warning(s)").replace("(s)", "") if False else ("aviso" if LANG == "es" else "warning") if st == "warning" else "error")
+                pill.add_css_class("snap-pill")
+                if st == "error":
+                    pill.add_css_class("snap-pill-err")
+            elif self.mons and match_monitor(self.mons, a.get("monitor")) is None:
+                pill.set_label("⚠ " + T("Not connected"))
+                pill.add_css_class("snap-pill")
+
+        def select_row_of(self, a):
+            self.loading = True
+            if a is not None and a in self.rows:
+                self.listbox.select_row(self.rows[a][0])
+            else:
+                self.listbox.unselect_all()
+            self.loading = False
+
+        def on_row_selected(self, lb, row):
+            if self.loading or row is None:
+                return
+            self.leave_field()
+            self.select_app(row._app, from_list=True)
+
+        def on_row_activated(self, lb, row):
+            if not self.loading:
+                if self.sel is not row._app:
+                    self.select_app(row._app)
+                self.open_detail()
+
+        def on_switch(self, a, state):
+            if self.loading:
+                return False
+            if state:
+                a.delete("enabled")
+            else:
+                a.set("enabled", "no")
+            self.changed(a)
+            return False
+
+        # ---- selection and refresh ----
+        def select_app(self, a, from_list=False):
+            self.sel = a
+            if not from_list:
+                self.select_row_of(a)
+            m = self.monitor_of(a) if a else None
+            if m is not None and app_desktop(a):
+                self.canvas.view[self.canvas.mkey(m)] = app_desktop(a)
+            if self.stack.get_visible_child_name() == "detail":
+                self.fill_detail()
+            self.canvas.queue_draw()
+
+        def refresh_all(self):
+            self.refresh_title()
+            self.fill_settings()
+            for i, a in enumerate(self.cfg.apps):
+                if a in self.rows:
+                    self.update_row(a, i)
+            if self.sel is not None:
+                self.select_app(self.sel)
+            self.canvas.queue_draw()
+            self.refresh_all_status()
+
+        def refresh_title(self):
+            n = 1 if self.dirty() else 0
+            self.dirty_lbl.set_label("● %s" % T("unsaved change") if n else "")
+
+        def changed(self, a=None):
+            """Something in the model changed: update what shows it."""
+            self.refresh_title()
+            if a is not None and a in self.rows:
+                self.update_row(a)
+            self.canvas.queue_draw()
+            if a is not None and self.stack.get_visible_child_name() == "detail" and a is self.sel:
+                self.update_preview()
+            self.refresh_all_status()
+
+        def refresh_all_status(self):
+            if self.busy:
+                return
+            enabled = len([x for x in self.cfg.apps if x.get("enabled", "yes").lower() != "no"])
+            n = len(self.mons)
+            comp = ("● Hyprland · " + (T("%d monitors connected", n) if n != 1 else T("%d monitor connected", n))) if self.mons else "○ " + T("No compositor connected")
+            set_cut_text(self.status_lbl, "%s   %s" % (comp, T("%d apps · %d enabled", len(self.cfg.apps), enabled)))
+
+        # ---- settings panel ----
+        def fill_settings(self):
+            self.loading = True
+            s = self.s_widgets
+            for k in ("startup_delay", "timeout", "launcher"):
+                s[k].set_text(self.cfg.setting(k))
+            s["restore_focus"].set_active(self.cfg.setting("restore_focus", "yes").lower() != "no")
+            labels = [T("Automatic")] + self.mon_names()
+            s["fallback"].set_model(Gtk.StringList.new(labels))
+            fb = self.cfg.setting("fallback")
+            idx = 0
+            if fb:
+                m = match_monitor(self.mons, fb)
+                idx = (self.mons.index(m) + 1) if m else 0
+            s["fallback"].set_selected(idx)
+            self.loading = False
+            while True:
+                c = self.mon_box.get_first_child()
+                if c is None:
+                    break
+                self.mon_box.remove(c)
+            for m in self.mons:
+                card = Gtk.Box(spacing=12)
+                card.add_css_class("snap-code")
+                card.add_css_class("snap-text")
+                v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+                a = cut_label(Gtk.Label(xalign=0))
+                set_cut_text(a, mon_label(m["description"]))
+                a.add_css_class("snap-name")
+                v.append(a)
+                lw, lh = logical_size(m)
+                b = fit_label(Gtk.Label(label="%dx%d · %s · %s" % (m["width"], m["height"], aspect_label(lw, lh), m["name"]), xalign=0))
+                b.add_css_class("snap-muted")
+                b.add_css_class("snap-small")
+                v.append(b)
+                card.append(v)
+                dot = Gtk.Label(label="●")
+                dot.add_css_class("snap-ok")
+                card.append(dot)
+                self.mon_box.append(card)
+
+        def set_setting(self, key, value):
+            self.cfg.set_setting(key, value.strip())
+            self.changed()
+
+        def on_fallback(self, dd, _p):
+            if self.loading:
+                return
+            i = dd.get_selected()
+            self.cfg.set_setting("fallback", "" if i == 0 else self.mons[i - 1]["description"])
+            self.changed()
+
+        # ---- detail panel ----
+        def open_detail(self, edit_name=False):
+            if self.sel is None:
+                return
+            self.fill_detail()
+            self.stack.set_visible_child_name("detail")
+            self.stack.get_visible_child().get_vadjustment().set_value(0)
+            self.show_right(True)            # the detail lives in the side panel: never open it folded
+            self.update_hints()
+            if edit_name:
+                self.d["name"].grab_focus()
+                self.d["name"].select_region(0, -1)
+            else:
+                # GTK would put the focus in the first field (the name) and Delete would
+                # then edit it; the field gets it only when the user clicks on it.
+                self.leave_field()
+                GLib.idle_add(lambda: self.stack.get_visible_child_name() == "detail" and self.leave_field() and False)
+
+        def leave_field(self):
+            self.set_focus(None)
+            return False
+
+        def close_detail(self):
+            self.stack.set_visible_child_name("settings")
+            self.set_focus(None)
+            self.update_hints()
+
+        def fill_detail(self):
+            a = self.sel
+            if a is None:
+                return
+            self.loading = True
+            d = self.d
+            d["name"].set_text(a.name)
+            d["command"].set_text(a.get("command"))
+            d["url"].set_text(a.get("url"))
+            d["class"].set_text(a.get("class"))
+            d["classnote"].set_visible(any(ln.lstrip().startswith("#") and "use Capture" in ln for ln in a.body))
+            self.update_url_hint()
+            d["title"].set_text(a.get("title"))
+            d["timeout"].set_text(a.get("timeout"))
+            labels = self.mon_names()
+            cur = a.get("monitor")
+            m = match_monitor(self.mons, cur)
+            sel = self.mons.index(m) if m else -1
+            if m is None and cur:
+                labels.append(mon_label(cur) + " (" + T("Not connected") + ")")
+                sel = len(labels) - 1
+            d["monitor"].set_model(Gtk.StringList.new(labels))
+            if sel >= 0:
+                d["monitor"].set_selected(sel)
+            dk = app_desktop(a)
+            for i, b in enumerate(d["desks"]):
+                b.set_active(dk == i + 1)
+            mode = app_mode(a)
+            for k, b in d["modes"].items():
+                b.set_active(k == mode)
+            g = parse_geometry(a.get("geometry")) or [0, 0, 100, 100]
+            for sb, v in zip(d["geo"], g):
+                sb.set_value(v)
+                sb.set_sensitive(mode == "float")
+            d["enabled"].set_active(a.get("enabled", "yes").lower() != "no")
+            d["single"].set_active(a.get("single", "no").lower() == "yes")
+            d["place"].set_active(a.get("place", "yes").lower() != "no")
+            self.pos_lbl.set_label(T("%d of %d at startup", self.cfg.apps.index(a) + 1, len(self.cfg.apps)))
+            self.loading = False
+            self.update_preview()
+
+        def update_preview(self):
+            if self.sel is not None:
+                self.d["preview"].set_label(self.cfg.block_text(self.sel))
+
+        def update_url_hint(self):
+            """The URL field shows for browser windows (or when it has a url); a warning when it is empty."""
+            a = self.sel
+            if a is None:
+                return
+            self.d["urlrow"].set_visible(is_browser(a) or bool(a.get("url")))
+            self.d["urlnote"].set_visible(needs_url(a))
+
+        def set_field(self, key, value):
+            a = self.sel
+            if a is None:
+                return
+            value = value.strip()
+            if value:
+                a.set(key, value)
+            else:
+                a.delete(key)
+            if key in ("url", "class", "command"):
+                self.status_of.pop(a.name, None)    # the last Try no longer says how it is
+                self.update_url_hint()
+            if key == "class":   # a class written by hand is no longer a guess
+                a.body = [ln for ln in a.body if not (ln.lstrip().startswith("#") and "use Capture" in ln)]
+                self.d["classnote"].set_visible(False)
+            self.changed(a)
+
+        def on_name(self, value):
+            a = self.sel
+            if a is None:
+                return
+            ok = self.cfg.rename_app(a, value) if value.strip() else False
+            (self.d["name"].remove_css_class if ok or value.strip() == a.name else self.d["name"].add_css_class)("error")
+            self.changed(a)
+
+        def on_monitor_dd(self, dd, _p):
+            if self.loading or self.sel is None:
+                return
+            i = dd.get_selected()
+            if 0 <= i < len(self.mons):
+                self.sel.set("monitor", self.mons[i]["description"])
+                self.changed(self.sel)
+                self.select_app(self.sel)
+
+        def on_desk_toggle(self, btn, n):
+            if self.loading or not btn.get_active():
+                return
+            self.set_desktop(n)
+
+        def on_mode_toggle(self, btn, mode):
+            if self.loading or not btn.get_active():
+                return
+            self.set_mode(mode)
+
+        def on_geo(self, sb):
+            if self.loading or self.sel is None:
+                return
+            g = [s.get_value() for s in self.d["geo"]]
+            self.sel.set("geometry", fmt_geometry(g))
+            self.geom_memory[self.sel.name] = g
+            self.changed(self.sel)
+
+        def on_check(self, cb, key):
+            if self.loading or self.sel is None:
+                return
+            a, on = self.sel, cb.get_active()
+            if key == "enabled":
+                a.delete("enabled") if on else a.set("enabled", "no")
+            elif key == "single":
+                a.set("single", "yes") if on else a.delete("single")
+            elif key == "place":
+                a.delete("place") if on else a.set("place", "no")
+            self.changed(a)
+
+        # ---- model operations used by keys, buttons and the detail ----
+        def set_desktop(self, n):
+            a = self.sel
+            if a is None:
+                return
+            a.set("desktop", str(n))
+            self.changed(a)
+            self.select_app(a)
+
+        def set_mode(self, mode):
+            a = self.sel
+            if a is None or app_mode(a) == mode and a.has("mode"):
+                return
+            a.set("mode", mode)
+            if mode == "float":
+                g = self.geom_memory.get(a.name) or parse_geometry(a.get("geometry")) or [20, 15, 60, 70]
+                a.set("geometry", fmt_geometry(g))
+            else:
+                if a.has("geometry"):
+                    self.geom_memory[a.name] = parse_geometry(a.get("geometry")) or self.geom_memory.get(a.name)
+                a.delete("geometry")
+            self.changed(a)
+            if self.stack.get_visible_child_name() == "detail":
+                self.fill_detail()
+
+        def set_geometry_live(self, a, g):
+            """Used while dragging: the file text follows the card."""
+            a.set("geometry", fmt_geometry(g))
+            self.geom_memory[a.name] = list(g)
+            self.changed(a)
+            if self.stack.get_visible_child_name() == "detail" and a is self.sel:
+                self.fill_detail()
+
+        def drop_app(self, a, m, desk, geom):
+            a.set("monitor", m.get("description") or m.get("name"))
+            a.set("desktop", str(desk))
+            if geom is not None:
+                a.set("geometry", fmt_geometry(geom))
+                self.geom_memory[a.name] = list(geom)
+            self.changed(a)
+            self.select_app(a)
+            if self.stack.get_visible_child_name() == "detail":
+                self.fill_detail()
+
+        def nudge(self, dx, dy, resize):
+            a = self.sel
+            if a is None or app_mode(a) != "float":
+                return
+            g = parse_geometry(a.get("geometry")) or [20, 15, 60, 70]
+            x, y, w, h = g
+            if resize:
+                w = min(100 - x, max(5, w + dx))
+                h = min(100 - y, max(5, h + dy))
+            else:
+                x = min(100 - w, max(0, x + dx))
+                y = min(100 - h, max(0, y + dy))
+            a.set("geometry", fmt_geometry([x, y, w, h]))
+            self.geom_memory[a.name] = [x, y, w, h]
+            self.changed(a)
+            if self.stack.get_visible_child_name() == "detail":
+                self.fill_detail()
+
+        def move_monitor(self, delta):
+            a = self.sel
+            if a is None or not self.cmons:
+                return
+            order = self.mon_order()
+            cur = self.monitor_of(a)
+            i = order.index(cur) if cur in order else (0 if delta > 0 else len(order) - 1) - delta
+            j = max(0, min(len(order) - 1, i + delta))
+            if cur is not None and j == i:
+                return
+            target = order[j]
+            a.set("monitor", target.get("description") or target.get("name"))
+            self.changed(a)
+            self.select_app(a)
+
+        def move_in_order(self, delta):
+            a = self.sel
+            if a is not None and self.cfg.move_app(a, delta):
+                self.rebuild_list()
+                self.refresh_all()
+
+        def step_selection(self, delta):
+            apps = self.cfg.apps
+            if not apps:
+                return
+            i = apps.index(self.sel) if self.sel in apps else -1
+            j = max(0, min(len(apps) - 1, i + delta)) if i >= 0 else 0
+            self.select_app(apps[j])
+
+        def toggle_enabled(self):
+            a = self.sel
+            if a is None:
+                return
+            if a.get("enabled", "yes").lower() == "no":
+                a.delete("enabled")
+            else:
+                a.set("enabled", "no")
+            self.changed(a)
+            if self.stack.get_visible_child_name() == "detail":
+                self.fill_detail()
+
+        def add_app(self):
+            self.open_picker()
+
+        def new_entry_monitor(self):
+            m = (self.mon_order() or [None])[0]
+            ref = self.sel
+            return (m.get("description") or m.get("name")) if m else (ref.get("monitor") if ref else "")
+
+        def entry_added(self, c, edit_name=False):
+            self.rebuild_list()
+            self.select_app(c)
+            self.refresh_all()
+            self.open_detail(edit_name=edit_name)
+
+        def add_custom(self):
+            """The old way: an empty entry whose command the user writes."""
+            self.close_picker()
+            c = self.cfg.add_app(T("new-app"), [("command", ""), ("class", "^" + T("new-app").replace("-", "") + "$"), ("monitor", self.new_entry_monitor()), ("desktop", "1"), ("mode", "tile")])
+            self.entry_added(c, edit_name=True)
+
+        def add_from_app(self, app):
+            self.close_picker()
+            name, fields, note = entry_from_app(app)
+            c = self.cfg.add_app(name, fields + [("monitor", self.new_entry_monitor()), ("desktop", "1"), ("mode", "tile")], note)
+            self.entry_added(c)
+            if needs_url(c):     # the one thing left to fill: the page it opens
+                GLib.idle_add(lambda: self.sel is c and self.d["url"].grab_focus() and False)
+
+        def add_from_window(self, w):
+            """An entry from an open window, as capture writes it: command, class and where it is now."""
+            self.close_picker()
+            body = list(w.body)
+            while body and not body[-1].strip():
+                body.pop()
+            c = self.cfg.add_app(w.name, [])
+            c.body = body + [""]
+            self.entry_added(c)
+
+        # -- "+ Add app": a launcher-like picker --
+        def picker_row(self, icon, name, sub, item):
+            row = Gtk.ListBoxRow()
+            row._item = item
+            box = Gtk.Box(spacing=12)
+            box.set_margin_top(6)
+            box.set_margin_bottom(6)
+            box.set_margin_start(8)
+            box.set_margin_end(8)
+            img = Gtk.Image.new_from_gicon(icon) if icon is not None else Gtk.Image.new_from_icon_name("application-x-executable")
+            img.set_pixel_size(32)
+            box.append(img)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            nm = Gtk.Label(label=name, xalign=0)
+            nm.add_css_class("snap-name")
+            nm.set_ellipsize(Pango.EllipsizeMode.END)
+            col.append(nm)
+            sl = Gtk.Label(label=sub, xalign=0)
+            sl.add_css_class("snap-muted")
+            sl.add_css_class("snap-small")
+            sl.set_ellipsize(Pango.EllipsizeMode.END)
+            col.append(sl)
+            box.append(col)
+            row.set_child(box)
+            return row
+
+        def open_picker(self):
+            if self.picker is not None:
+                return
+            P = self.picker = {"apps": installed_apps(), "windows": None}
+            dlg = Adw.Dialog()
+            dlg.set_title(T("Add app"))
+            dlg.set_content_width(600)
+            dlg.set_content_height(640)
+            tv = Adw.ToolbarView()
+            hb = Adw.HeaderBar()
+            stack = Adw.ViewStack()
+            sw = Adw.ViewSwitcher()
+            sw.set_stack(stack)
+            sw.set_policy(Adw.ViewSwitcherPolicy.WIDE)
+            hb.set_title_widget(sw)
+            tv.add_top_bar(hb)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            for m in ("top", "bottom", "start", "end"):
+                getattr(box, "set_margin_" + m)(14)
+            search = Gtk.SearchEntry(placeholder_text=T("Search an app by its name…"))
+            box.append(search)
+
+            def make_list(rows, empty):
+                lb = Gtk.ListBox()
+                lb.set_activate_on_single_click(False)
+                lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
+                ph = Gtk.Label(label=empty, wrap=True)
+                ph.add_css_class("snap-muted")
+                ph.set_margin_top(30)
+                lb.set_placeholder(ph)
+                for r in rows:
+                    lb.append(r)
+                lb.set_filter_func(lambda row: app_matches(row._item if isinstance(row._item, dict) else row._item_text, search.get_text()))
+                sc = Gtk.ScrolledWindow(vexpand=True)
+                sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+                sc.set_child(lb)
+                return lb, sc
+
+            rows = [self.picker_row(a["icon"], a["name"], clean_exec(a["exec"]), a) for a in P["apps"]]
+            P["lb_apps"], sc = make_list(rows, T("No installed app matches."))
+            P["lb_apps"].connect("row-activated", lambda lb, row: self.add_from_app(row._item))
+            stack.add_titled_with_icon(sc, "apps", T("Installed apps"), "view-app-grid-symbolic")
+            P["lb_windows"], sc2 = make_list([], T("Reading the open windows…") if self.mons else T("No compositor connected"))
+            P["lb_windows"].connect("row-activated", lambda lb, row: self.add_from_window(row._item))
+            stack.add_titled_with_icon(sc2, "windows", T("Open windows"), "focus-windows-symbolic")
+            stack.set_vexpand(True)
+            box.append(stack)
+            foot = Gtk.Box(spacing=10)
+            hint = Gtk.Label(label=T("Enter or double click adds it · ↑↓ to move · Esc closes"), xalign=0, hexpand=True)
+            hint.add_css_class("snap-dim")
+            hint.add_css_class("snap-small")
+            foot.append(hint)
+            cb = Gtk.Button(label=T("Custom…"))
+            cb.set_tooltip_text(T("An empty entry: you write the command yourself"))
+            cb.connect("clicked", lambda *_: self.add_custom())
+            foot.append(cb)
+            box.append(foot)
+            tv.set_content(box)
+            dlg.set_child(tv)
+            P.update(dlg=dlg, stack=stack, search=search, scrolls={"apps": sc, "windows": sc2})
+
+            def changed(*_):
+                P["lb_apps"].invalidate_filter()
+                P["lb_windows"].invalidate_filter()
+                self.picker_move(0)
+            search.connect("search-changed", changed)
+            search.connect("activate", lambda *_: self.picker_activate())
+            search.connect("stop-search", lambda *_: dlg.close())
+            stack.connect("notify::visible-child-name", lambda *_: self.picker_move(0))
+            keys = Gtk.EventControllerKey()
+            keys.connect("key-pressed", lambda c, kv, kc, st: self.picker_move(1 if Gdk.keyval_name(kv) == "Down" else -1) or True
+                         if Gdk.keyval_name(kv) in ("Down", "Up") else False)
+            search.add_controller(keys)
+            dlg.connect("closed", lambda *_: setattr(self, "picker", None))
+            dlg.present(self)
+            search.grab_focus()
+            self.picker_move(0)
+            if self.mons:
+                import threading
+
+                def work():
+                    res = run_cli(["capture", "--stdout"], timeout=60)
+                    GLib.idle_add(self.picker_windows, P, res)
+                threading.Thread(target=work, daemon=True).start()
+
+        def picker_windows(self, P, res):
+            if self.picker is not P:
+                return False
+            rc, out, err = res
+            lb = P["lb_windows"]
+            if rc != 0:
+                lb.get_placeholder().set_label(T("Could not read the open windows."))
+                return False
+            by_class = {}
+            for a in P["apps"]:
+                for k in (a["wmclass"], re.sub(r"\.desktop$", "", a["id"])):
+                    if k:
+                        by_class.setdefault(k.lower(), a["icon"])
+            n = 0
+            for w in Config(out).apps:
+                title = next((ln.split(":", 1)[1].strip() for ln in w.lead if "window title when captured:" in ln), w.name)
+                cls = w.get("class").strip("^$").replace("\\", "")
+                row = self.picker_row(by_class.get(cls.lower()), title, "%s · %s" % (cls, w.get("command") or "?"), w)
+                row._item_text = {"name": title, "id": cls, "exec": w.get("command")}
+                lb.append(row)
+                n += 1
+            if not n:
+                lb.get_placeholder().set_label(T("No windows are open."))
+            self.picker_move(0)
+            return False
+
+        def picker_list(self):
+            P = self.picker
+            return P["lb_" + (P["stack"].get_visible_child_name() or "apps")] if P else None
+
+        def picker_visible(self, lb):
+            out, i = [], 0
+            while (r := lb.get_row_at_index(i)) is not None:
+                if r.get_child_visible():
+                    out.append(r)
+                i += 1
+            return out
+
+        def picker_move(self, d):
+            """Select the next/previous visible row (d = 0: keep it, or the first one)."""
+            lb = self.picker_list()
+            if lb is None:
+                return
+            rows = self.picker_visible(lb)
+            if not rows:
+                lb.unselect_all()
+                return
+            cur = lb.get_selected_row()
+            i = rows.index(cur) if cur in rows else (-1 if d > 0 else 0)
+            r = rows[max(0, min(len(rows) - 1, i + d))]
+            lb.select_row(r)
+            ok, b = r.compute_bounds(lb)
+            if ok:
+                adj = self.picker["scrolls"][self.picker["stack"].get_visible_child_name()].get_vadjustment()
+                adj.clamp_page(b.get_y(), b.get_y() + b.get_height())
+
+        def picker_activate(self):
+            lb = self.picker_list()
+            r = lb.get_selected_row() if lb is not None else None
+            if r is not None and r.get_child_visible():
+                r.emit("activate")
+
+        def close_picker(self):
+            P = self.picker
+            if P is not None:
+                self.picker = None
+                P["dlg"].force_close()
+
+        # -- Export… / Import…: a file to share with other people --
+        def do_export(self):
+            urls = [a.name for a in self.cfg.apps if a.get("url")]
+            web = [a.name for a in self.cfg.apps if re.search(r"[a-z]+://|www\.", a.get("command"))]
+            body = T("The file holds your apps and their commands, ready to share. Monitors go by model and place (left to right), without serial numbers; comments are left out.")
+            dlg = Adw.AlertDialog.new(T("Export the configuration?"), body)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self.export_cb = None
+            if urls:
+                note = Gtk.Label(label=T("Saved URLs can be private (internal pages, documents, open sessions): %s", ", ".join(urls)), wrap=True, xalign=0)
+                note.add_css_class("snap-warn")
+                box.append(note)
+                self.export_cb = Gtk.CheckButton(label=T("Remove the URLs from the file"), active=True)
+                box.append(self.export_cb)
+            if web:
+                note = Gtk.Label(label=T("These commands hold a web address; check it is not private: %s", ", ".join(web)), wrap=True, xalign=0)
+                note.add_css_class("snap-muted")
+                box.append(note)
+            if box.get_first_child() is not None:
+                dlg.set_extra_child(box)
+            dlg.add_response("cancel", T("Cancel"))
+            dlg.add_response("export", T("Export…"))
+            dlg.set_response_appearance("export", Adw.ResponseAppearance.SUGGESTED)
+            dlg.set_default_response("export")
+            dlg.set_close_response("cancel")
+
+            def resp(d, r):
+                if r == "export":
+                    keep = self.export_cb is not None and not self.export_cb.get_active()
+                    GLib.idle_add(lambda: self.export_choose(keep) or False)
+            dlg.connect("response", resp)
+            self.remove_dlg = dlg
+            dlg.connect("closed", lambda d: setattr(self, "remove_dlg", None))
+            dlg.present(self)
+
+        def export_choose(self, keep_urls):
+            auto = getattr(self, "auto_path", None)
+            if auto:
+                self.export_to(auto, keep_urls)
+                return
+            fd = Gtk.FileDialog(title=T("Export the configuration"), initial_name="snapboot-shared.conf")
+            fd.set_initial_folder(Gio.File.new_for_path(os.path.expanduser("~")))
+
+            def done(d, res):
+                try:
+                    f = d.save_finish(res)
+                except GLib.Error:
+                    return
+                if f is not None and f.get_path():
+                    self.export_to(f.get_path(), keep_urls)
+            fd.save(self, None, done)
+
+        def temp_config(self):
+            """The configuration as it is on screen (saved or not), in a file for snapboot."""
+            fd, tmp = tempfile.mkstemp(prefix="snapboot-ui-", suffix=".conf")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(self.cfg.dump())
+            return tmp
+
+        def export_to(self, path, keep_urls):
+            if self.busy:
+                return
+            if os.path.abspath(path) == os.path.abspath(self.path):
+                self.toast(T("That is your own configuration file; choose another name."))
+                return
+            tmp = self.temp_config()
+
+            def done(rc, out, err):
+                os.unlink(tmp)
+                if rc != 0:
+                    self.toast(T("Export failed") + ": " + ((err or out).strip().splitlines() or [""])[-1])
+                    return
+                self.toast((out.strip().splitlines() or [T("Done.")])[0])
+            self.run_async(T("Exporting…"), ["export", path] + (["--keep-urls"] if keep_urls else []), {"SNAPBOOT_CONFIG": tmp}, done)
+
+        def do_import(self):
+            auto = getattr(self, "auto_path", None)
+            if auto:
+                self.import_plan(auto)
+                return
+            fd = Gtk.FileDialog(title=T("Import a configuration"))
+            fd.set_initial_folder(Gio.File.new_for_path(os.path.expanduser("~")))
+
+            def done(d, res):
+                try:
+                    f = d.open_finish(res)
+                except GLib.Error:
+                    return
+                if f is not None and f.get_path():
+                    self.import_plan(f.get_path())
+            fd.open(self, None, done)
+
+        def import_plan(self, path):
+            tmp = self.temp_config()
+
+            def done(rc, out, err):
+                os.unlink(tmp)
+                plan = None
+                if rc == 0:
+                    try:
+                        plan = json.loads(out)
+                    except ValueError:
+                        plan = None
+                if plan is None:
+                    msg = "\n".join(l.strip() for l in (err or out).strip().splitlines()[-12:])
+                    dlg = Adw.AlertDialog.new(T("This file cannot be imported"), msg or T("Failed"))
+                    dlg.add_response("close", T("Close"))
+                    self.remove_dlg = dlg
+                    dlg.connect("closed", lambda d: setattr(self, "remove_dlg", None))
+                    dlg.present(self)
+                    return
+                self.open_importer(path, plan)
+            self.run_async(T("Reading %s…", os.path.basename(path)), ["import", path, "--merge", "--plan", "--json"], {"SNAPBOOT_CONFIG": tmp}, done)
+
+        def open_importer(self, path, plan):
+            if getattr(self, "importer", None) is not None:
+                return
+            I = self.importer = {"path": path, "plan": plan, "mode": "merge", "dd": {}}
+            dlg = Adw.Dialog()
+            dlg.set_title(T("Import %s", os.path.basename(path)))
+            dlg.set_content_width(720)
+            dlg.set_content_height(680)
+            tv = Adw.ToolbarView()
+            tv.add_top_bar(Adw.HeaderBar())
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            for m in ("top", "bottom", "start", "end"):
+                getattr(box, "set_margin_" + m)(16)
+            local = plan.get("local") or []
+            if plan.get("monitors"):
+                box.append(section_label(T("MONITORS")))
+                hint = Gtk.Label(label=T("The file names its monitors by model and place. Choose which of your monitors takes each one."), wrap=True, xalign=0)
+                hint.add_css_class("snap-muted")
+                box.append(hint)
+                labels = [mon_label(m["description"]) for m in local]
+                labels = [l + " · " + m["name"] if labels.count(l) > 1 else l for l, m in zip(labels, local)]
+                for mp in plan["monitors"]:
+                    row = Gtk.Box(spacing=12)
+                    info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+                    t1 = Gtk.Label(label="@%s  %s" % (mp["n"], mp["model"]), xalign=0, ellipsize=Pango.EllipsizeMode.END)
+                    info.append(t1)
+                    where = []
+                    if mp.get("order"):
+                        a, _, b = mp["order"].partition("/")
+                        where.append(T("%s of %s from the left", a, b))
+                    if mp.get("size"):
+                        where.append(mp["size"])
+                    note = {"position": T("guessed by place: check it"), "order": T("same model, by place"),
+                            "none": T("not on this computer: its apps go to the fallback monitor")}.get(mp["how"])
+                    sub = Gtk.Label(label=" · ".join(where + ([note] if note else [])), xalign=0, wrap=True)
+                    sub.add_css_class("snap-small")
+                    sub.add_css_class("snap-warn" if mp["how"] in ("position", "none") else "snap-muted")
+                    info.append(sub)
+                    row.append(info)
+                    dd = Gtk.DropDown.new_from_strings(labels + [T("Not connected here")])
+                    idx = next((i for i, m in enumerate(local) if m["description"] == mp.get("to")), len(local))
+                    dd.set_selected(idx)
+                    dd.set_valign(Gtk.Align.CENTER)
+                    I["dd"][mp["n"]] = dd
+                    row.append(dd)
+                    box.append(row)
+            box.append(section_label(T("HOW")))
+            modes = Gtk.Box(spacing=8)
+            I["modes"] = {}
+            for key, label in (("merge", T("Add to my apps")), ("replace", T("Replace my apps"))):
+                b = Gtk.ToggleButton(label=label)
+                b.add_css_class("snap-seg")
+                if key == "replace":
+                    b.set_group(I["modes"]["merge"])
+                b.set_active(key == "merge")
+                b.connect("toggled", lambda btn, k=key: btn.get_active() and self.importer_mode(k))
+                I["modes"][key] = b
+                modes.append(b)
+            box.append(modes)
+            I["modenote"] = Gtk.Label(xalign=0, wrap=True)
+            I["modenote"].add_css_class("snap-muted")
+            I["modenote"].add_css_class("snap-small")
+            box.append(I["modenote"])
+            box.append(section_label(T("COMMANDS THAT WILL RUN AT EVERY LOGIN")))
+            warn = Gtk.Label(label=T("Nothing runs now. Snapboot runs these commands every time you log in: read them before you add them. The file comes from someone else."), wrap=True, xalign=0)
+            warn.add_css_class("snap-warn")
+            box.append(warn)
+            I["list"] = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.append(I["list"])
+            if plan.get("ignored"):
+                ig = Gtk.Label(label=T("Not imported (this computer keeps its own): %s", ", ".join(plan["ignored"])), xalign=0, wrap=True)
+                ig.add_css_class("snap-muted")
+                ig.add_css_class("snap-small")
+                box.append(ig)
+            sc = Gtk.ScrolledWindow(vexpand=True)
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.set_child(box)
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            outer.append(sc)
+            foot = Gtk.Box(spacing=10, halign=Gtk.Align.END)
+            for m in ("top", "bottom", "start", "end"):
+                getattr(foot, "set_margin_" + m)(12)
+            cancel = Gtk.Button(label=T("Cancel"))
+            cancel.connect("clicked", lambda *_: self.close_importer())
+            foot.append(cancel)
+            I["ok"] = Gtk.Button()
+            I["ok"].add_css_class("suggested-action")
+            I["ok"].connect("clicked", lambda *_: self.importer_accept())
+            foot.append(I["ok"])
+            outer.append(foot)
+            tv.set_content(outer)
+            dlg.set_child(tv)
+            dlg.connect("closed", lambda d: setattr(self, "importer", None))
+            I["dlg"] = dlg
+            self.importer_mode("merge")
+            dlg.present(self)
+
+        def importer_apps(self):
+            """The entries that will be added in the chosen mode (Replace takes them all)."""
+            I = self.importer
+            apps = I["plan"].get("apps") or []
+            if I["mode"] == "replace":
+                return [dict(a, skip=False, name=a["from"]) for a in apps]
+            return apps
+
+        def importer_mode(self, mode):
+            I = self.importer
+            I["mode"] = mode
+            I["modenote"].set_label(T("The entries of the file are added after yours; the ones you already have are skipped.") if mode == "merge"
+                                    else T("Your apps are replaced by the ones in the file, with its general settings. Your launcher stays."))
+            while I["list"].get_first_child() is not None:
+                I["list"].remove(I["list"].get_first_child())
+            apps = self.importer_apps()
+            for a in apps:
+                row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                head = Gtk.Label(label=a["name"] if a["name"] == a["from"] else "%s → %s" % (a["from"], a["name"]), xalign=0)
+                head.add_css_class("snap-name")
+                row.append(head)
+                if a.get("skip"):
+                    s = Gtk.Label(label=T("Already in your configuration: skipped."), xalign=0)
+                    s.add_css_class("snap-dim")
+                    row.append(s)
+                elif a.get("command"):
+                    c = Gtk.Label(label=a["command"] + ((" " + a["url"]) if a.get("url") else ""), xalign=0, wrap=True, selectable=True)
+                    c.set_wrap_mode(Pango.WrapMode.CHAR)
+                    c.add_css_class("snap-code")
+                    row.append(c)
+                else:
+                    s = Gtk.Label(label=T("No command: it only places a window."), xalign=0)
+                    s.add_css_class("snap-muted")
+                    row.append(s)
+                if a.get("missing") and not a.get("skip"):
+                    m = Gtk.Label(label=T("\"%s\" is not installed on this computer: the entry is added turned off.", a["missing"]), xalign=0, wrap=True)
+                    m.add_css_class("snap-err")
+                    row.append(m)
+                I["list"].append(row)
+            n = len([a for a in apps if not a.get("skip")])
+            I["ok"].set_label(T("Add %d app(s)", n) if mode == "merge" else T("Replace with %d app(s)", n))
+            I["ok"].set_sensitive(n > 0 or mode == "replace")
+
+        def importer_maps(self):
+            I = self.importer
+            local = I["plan"].get("local") or []
+            out = []
+            for n, dd in I["dd"].items():
+                i = dd.get_selected()
+                out += ["--map", "%s=%s" % (n, local[i]["description"] if i < len(local) else "-")]
+            return out
+
+        def importer_accept(self):
+            I = self.importer
+            if I is None:
+                return
+            path, mode = I["path"], I["mode"]
+            args = ["import", path, "--" + mode, "--yes", "--stdout"] + self.importer_maps()
+            self.close_importer()
+            tmp = self.temp_config()
+
+            def done(rc, out, err):
+                os.unlink(tmp)
+                if rc != 0:
+                    self.toast(T("Import failed") + ": " + ((err or out).strip().splitlines() or [""])[-1])
+                    return
+                before = set(self.cfg.names()) if mode == "merge" else set()
+                self.cfg = Config(out)
+                self.refresh_canvas_monitors()
+                new = [a for a in self.cfg.apps if a.name not in before]
+                self.sel = new[0] if new else (self.cfg.apps[0] if self.cfg.apps else None)
+                self.trial = None
+                self.status_of = {}
+                self.rebuild_list()
+                self.refresh_all()
+                self.toast(T("Imported %d app(s). Check them and save (a backup of the file is kept).", len(new)))
+            self.run_async(T("Importing…"), args, {"SNAPBOOT_CONFIG": tmp}, done)
+
+        def close_importer(self):
+            I = getattr(self, "importer", None)
+            if I is not None:
+                self.importer = None
+                I["dlg"].force_close()
+
+        def confirm_remove(self):
+            a = self.sel
+            if a is None:
+                return
+            dlg = Adw.AlertDialog.new(T("Remove %s?", a.name), T("The entry is deleted from the file when you save (a backup is kept)."))
+            dlg.add_response("cancel", T("Cancel"))
+            dlg.add_response("remove", T("Remove"))
+            dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_default_response("cancel")
+            dlg.set_close_response("cancel")
+            dlg.connect("response", lambda d, r: self.do_remove(a) if r == "remove" else None)
+            self.remove_dlg = dlg
+            dlg.connect("closed", lambda d: setattr(self, "remove_dlg", None))
+            dlg.present(self)
+
+        def do_remove(self, a):
+            apps = self.cfg.apps
+            i = apps.index(a)
+            self.cfg.remove_app(a)
+            apps = self.cfg.apps
+            self.sel = apps[min(i, len(apps) - 1)] if apps else None
+            self.rebuild_list()
+            self.refresh_all()
+            if self.sel is None:
+                self.close_detail()
+            elif self.stack.get_visible_child_name() == "detail":
+                self.fill_detail()
+
+        def duplicate(self):
+            a = self.sel
+            if a is None:
+                return
+            c = self.cfg.duplicate_app(a)
+            self.rebuild_list()
+            self.select_app(c)
+            self.refresh_all()
+            if self.stack.get_visible_child_name() == "detail":
+                self.fill_detail()
+
+        # ---- actions that call snapboot ----
+        def toast(self, text):
+            t = Adw.Toast.new(text[:200])
+            t.set_timeout(4)
+            self.toasts.add_toast(t)
+
+        def run_async(self, label, args, env, done):
+            if self.busy:
+                return
+            self.busy = True
+            set_cut_text(self.status_lbl, label)
+
+            def work():
+                try:
+                    res = run_cli(args, env)
+                except Exception as exc:
+                    # Always release busy and run the operation's cleanup on GTK.
+                    res = (127, "", str(exc) or type(exc).__name__)
+                GLib.idle_add(finish, res)
+
+            def finish(res):
+                self.busy = False
+                self.refresh_all_status()
+                done(*res)
+                return False
+            import threading
+            threading.Thread(target=work, daemon=True).start()
+
+        def do_try(self):
+            import tempfile
+            fd, tmp = tempfile.mkstemp(prefix="snapboot-ui-", suffix=".conf")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(self.cfg.dump())
+
+            def done(rc, out, err):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                try:
+                    data = json.loads(out)
+                except ValueError:
+                    self.toast(T("Trial failed") + ": " + (err.strip().splitlines() or [""])[-1])
+                    return
+                self.show_trial(data)
+            self.run_async(T("Trying…"), ["apply", "--dry-run", "--json"], {"SNAPBOOT_CONFIG": tmp}, done)
+
+        def show_trial(self, data):
+            self.trial = data
+            self.status_of = {a["name"]: a["status"] for a in data.get("apps", [])}
+            for a in self.cfg.apps:
+                self.update_row(a)
+            for c in list(iter_children(self.trial_summary)):
+                self.trial_summary.remove(c)
+            s = data.get("summary", {})
+            for key, txt, css in (("ready", T("%d ready", s.get("ready", 0)), "snap-ok"),
+                                  ("warnings", T("%d warning(s)", s.get("warnings", 0)), "snap-warn"),
+                                  ("reused", T("%d reused", s.get("reused", 0)), "snap-info"),
+                                  ("disabled", T("%d disabled", s.get("disabled", 0)), "snap-dim"),
+                                  ("errors", T("%d error(s)", s.get("errors", 0)), "snap-ok" if not s.get("errors") else "snap-err")):
+                if key in ("reused", "warnings", "errors", "disabled") and not s.get(key):
+                    continue
+                l = Gtk.Label(label=("✓ " if key == "ready" else "▲ " if key == "warnings" else "") + txt)
+                l.add_css_class(css)
+                flow_add(self.trial_summary, l)
+            while True:
+                c = self.trial_list.get_first_child()
+                if c is None:
+                    break
+                self.trial_list.remove(c)
+            self.trial_rows = []
+            delay = self.cfg.setting("startup_delay", "3") or "3"
+            self.trial_list.append(self.trial_row(["·", T("start") if False else ("inicio" if LANG == "es" else "start"),
+                                                   ("esperar %s s" if LANG == "es" else "wait %s s") % delay,
+                                                   ("retardo inicial tras iniciar sesión" if LANG == "es" else "start delay after login"), "snap-dim"], None))
+            for r in data.get("apps", []):
+                a = next((x for x in self.cfg.apps if x.name == r["name"]), None)
+                st = r["status"]
+                dest = ""
+                if r.get("monitor") or r.get("desktop"):
+                    m = next((m for m in self.mons if m["name"] == r.get("monitor")), None)
+                    ml = mon_label(m["description"]) if m else r.get("monitor", "")
+                    dest = "→ %s · %s %s · %s" % (ml, T("desk"), r.get("desktop") or "?", T({"tile": "tile", "float": "float", "fullscreen": "fullscreen"}.get(r.get("mode"), "tile")))
+                    if r.get("geometry"):
+                        dest += " " + r["geometry"]
+                msgs = "; ".join(r.get("messages") or [])
+                if st == "ready":
+                    res, css = "✓ " + T("ready"), "snap-ok"
+                elif st == "reused":
+                    res, css = "↺ " + T("will be reused: it is already open"), "snap-info"
+                elif st == "disabled":
+                    res, css = "– " + T("disabled, skipped"), "snap-dim"
+                elif st == "warning":
+                    res, css = "▲ " + msgs, "snap-warn"
+                else:
+                    res, css = "✗ " + msgs, "snap-err"
+                self.trial_list.append(self.trial_row([str(r["index"]), display_name(r["name"]), dest, res, css], a))
+            probs = data.get("problems") or []
+            if probs:
+                self.trial_list.append(self.trial_row(["!", T("Config problems"), "; ".join(probs), "", "snap-warn"], None))
+            self.trial_sel = 1 if len(self.trial_rows) > 1 else 0
+            self.drawer.set_reveal_child(True)
+            self.highlight_trial()
+            self.update_hints()
+            self.canvas.queue_draw()
+
+        def trial_row(self, cells, app):
+            row = Gtk.ListBoxRow()
+            row.set_focusable(False)
+            row.set_activatable(False)
+            g = Gtk.Box(spacing=16)
+            g.add_css_class("snap-trial-row")
+            idx, name, dest, res, css = cells
+            for txt, wd, cls in ((idx, 24, "snap-muted"), (name, 150, None), (dest, 360, "snap-muted"), (res, -1, css)):
+                l = Gtk.Label(label=txt, xalign=0)
+                if wd > 0:
+                    l.set_size_request(wd, -1)
+                l.set_ellipsize(Pango.EllipsizeMode.END)
+                l.set_max_width_chars(wd // 8 if wd > 0 else 60)
+                l.set_tooltip_text(txt or None)
+                if wd > 24:
+                    l.set_size_request(-1, -1)
+                    l.set_width_chars(min(4, len(txt)))
+                    self.trial_cols[1 if wd == 150 else 2].add_widget(l)
+                elif wd < 0:
+                    l.set_hexpand(True)
+                if cls:
+                    l.add_css_class(cls)
+                g.append(l)
+            row.set_child(g)
+            row._app = app
+            self.trial_rows.append(row)
+            return row
+
+        def highlight_trial(self):
+            for i, r in enumerate(self.trial_rows):
+                box = r.get_child()
+                (box.add_css_class if i == self.trial_sel else box.remove_css_class)("snap-sel")
+
+        def close_trial(self):
+            self.drawer.set_reveal_child(False)
+            self.trial = None
+            self.status_of = {}
+            for a in self.cfg.apps:
+                self.update_row(a)
+            self.update_hints()
+
+        def do_capture(self):
+            body = T("Merge: updates the position of the apps already in the file (matched by class and title), adds the new windows and deletes nothing. Replace: the file is rewritten from what is open now (a backup is kept).")
+            if self.dirty():
+                body += "\n\n" + T("Unsaved changes are saved first.")
+            dlg = Adw.AlertDialog.new(T("Capture what is on screen?"), body)
+            dlg.add_response("cancel", T("Cancel"))
+            dlg.add_response("replace", T("Replace"))
+            dlg.add_response("merge", T("Merge"))
+            dlg.set_response_appearance("merge", Adw.ResponseAppearance.SUGGESTED)
+            dlg.set_default_response("merge")
+            dlg.set_close_response("cancel")
+            dlg.connect("response", self.on_capture_response)
+            dlg.present(self)
+
+        def on_capture_response(self, dlg, resp):
+            if resp not in ("merge", "replace"):
+                return
+            if not self.save():
+                return
+            args = ["capture"] + (["--merge"] if resp == "merge" else [])
+
+            def done(rc, out, err):
+                if rc != 0:
+                    self.toast(T("Capture failed") + ": " + ((err or out).strip().splitlines() or [""])[-1])
+                    return
+                keep = self.sel.name if self.sel else None
+                self.reload()
+                if keep and keep in self.cfg.names():
+                    self.select_app(next(a for a in self.cfg.apps if a.name == keep))
+                self.toast((out.strip().splitlines() or [T("Done.")])[0])
+            self.run_async(T("Capturing…"), args, {}, done)
+
+        def do_apply(self):
+            body = T("This opens the apps and moves their windows on your screens, using the saved file. Unsaved changes are saved first.")
+            dlg = Adw.AlertDialog.new(T("Apply the layout now?"), body)
+            dlg.add_response("cancel", T("Cancel"))
+            dlg.add_response("apply", T("Apply"))
+            dlg.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
+            dlg.set_default_response("cancel")
+            dlg.set_close_response("cancel")
+            dlg.connect("response", self.on_apply_response)
+            dlg.present(self)
+
+        def on_apply_response(self, dlg, resp):
+            if resp != "apply" or not self.save():
+                return
+
+            def done(rc, out, err):
+                lines = [l for l in (out + "\n" + err).splitlines() if l.strip()]
+                self.toast(lines[-1] if lines else T("Done."))
+            self.run_async(T("Applying…"), ["apply"], {}, done)
+
+        def show_help(self):
+            rows = [
+                ("↑ ↓", T("Select an app")), ("← →", T("Monitor of the app")), ("1 … 0", T("Desktop of the app")),
+                ("t f F", T("Mode: tile / float / fullscreen")), ("Shift + ← ↑ → ↓", T("Resize a floating app by 5 %")),
+                ("Ctrl + ← ↑ → ↓", T("Move a floating app by 5 %")), ("Alt + ↑ ↓", T("Move up / down in the order")),
+                (T("Space"), T("Enable / disable")), ("Enter", T("Open the detail")), ("n", T("Add an app")),
+                ("Del", T("Remove the app")), ("c  p  a", T("Capture / Try / Apply")), ("Ctrl S", T("Save")),
+                ("e  i", T("Export / Import a file to share")),
+                ("Tab", T("panel")), ("F9", T("Show / hide the side panel")), ("Esc", T("Close the detail or the trial")), ("?", T("Show this help")),
+            ]
+            w = max(len(k) for k, _ in rows)
+            body = "\n".join("%s  %s" % (k.ljust(w), v) for k, v in rows)
+            dlg = Adw.AlertDialog.new(T("Keyboard"), body)
+            dlg.add_response("close", T("Close"))
+            dlg.present(self)
+
+        def on_close(self, *_):
+            if not self.dirty():
+                return False
+            dlg = Adw.AlertDialog.new(T("Unsaved changes"), T("Close without saving?"))
+            dlg.add_response("cancel", T("Cancel"))
+            dlg.add_response("discard", T("Discard"))
+            dlg.add_response("save", T("Save"))
+            dlg.set_response_appearance("discard", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+            dlg.set_default_response("save")
+            dlg.set_close_response("cancel")
+
+            def resp(d, r):
+                if r == "discard":
+                    self.saved_text = self.cfg.dump()
+                    self.close()
+                elif r == "save" and self.save():
+                    self.close()
+            dlg.connect("response", resp)
+            dlg.present(self)
+            return True
+
+        # ---- hints bar ----
+        def update_hints(self):
+            while True:
+                c = self.hints.get_first_child()
+                if c is None:
+                    break
+                self.hints.remove(c)
+            if self.drawer.get_reveal_child():
+                items = [("Esc", T("close the trial")), ("a", T("apply")), ("↑↓", T("walk the steps")), ("Enter", T("go to the app"))]
+            else:
+                items = [("↑↓", T("app")), ("↔", T("monitor")), ("1…0", T("Desktop").lower()), ("t f F", T("mode")), ("Enter", T("detail")), ("Tab", T("panel")), ("F9", T("fold panel")), ("?", T("all keys"))]
+            for k, v in items:
+                b = Gtk.Box(spacing=6)
+                b.append(kbd_chip(k))
+                l = Gtk.Label(label=v)
+                l.add_css_class("snap-muted")
+                b.append(l)
+                flow_add(self.hints, b)
+
+        # ---- keyboard ----
+        def perform(self, name):
+            if name == "save":
+                self.save()
+            elif name == "capture":
+                self.do_capture()
+            elif name == "try":
+                self.do_try()
+            elif name == "apply":
+                self.do_apply()
+            elif name == "add":
+                self.add_app()
+            elif name == "remove":
+                self.confirm_remove()
+            elif name == "export":
+                self.do_export()
+            elif name == "import":
+                self.do_import()
+            elif name == "duplicate":
+                self.duplicate()
+            elif name == "panel":
+                self.show_right(not self.right_open())
+            elif name == "close":
+                if self.drawer.get_reveal_child():
+                    self.close_trial()
+                else:
+                    self.close_detail()
+
+        def on_key_pressed(self, ctrl, keyval, keycode, state):
+            return self.handle_key(Gdk.keyval_name(keyval) or "", state)
+
+        def handle_key(self, name, state):
+            if self.pages.get_visible_child_name() == "welcome" or self.picker is not None or self.importer is not None:
+                return False
+            ctl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+            alt = bool(state & Gdk.ModifierType.ALT_MASK)
+            shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+            if ctl and name in ("s", "S"):
+                self.save()
+                return True
+            if name == "F9":
+                self.perform("panel")
+                return True
+            focus = self.get_focus()
+            if isinstance(focus, Gtk.Editable):
+                if name == "Escape":
+                    self.set_focus(None)
+                    return True
+                return False
+            if isinstance(self.get_focus(), (Gtk.DropDown, Gtk.Popover)):
+                return False
+            trial = self.drawer.get_reveal_child()
+            if name == "Escape":
+                self.perform("close")
+                return True
+            if name in ("Up", "Down"):
+                d = -1 if name == "Up" else 1
+                if trial and not alt and not ctl and not shift:
+                    self.trial_sel = max(0, min(len(self.trial_rows) - 1, self.trial_sel + d))
+                    self.highlight_trial()
+                    app = self.trial_rows[self.trial_sel]._app if self.trial_rows else None
+                    if app is not None:
+                        self.select_app(app)
+                elif alt:
+                    self.move_in_order(d)
+                elif shift:
+                    self.nudge(0, 5 * d, True)
+                elif ctl:
+                    self.nudge(0, 5 * d, False)
+                else:
+                    self.step_selection(d)
+                return True
+            if name in ("Left", "Right"):
+                d = -1 if name == "Left" else 1
+                if shift:
+                    self.nudge(5 * d, 0, True)
+                elif ctl:
+                    self.nudge(5 * d, 0, False)
+                else:
+                    self.move_monitor(d)
+                return True
+            if ctl or alt:
+                return False
+            if len(name) == 1 and name.isdigit():
+                self.set_desktop(10 if name == "0" else int(name))
+                return True
+            if name == "t":
+                self.set_mode("tile")
+            elif name == "f":
+                self.set_mode("float")
+            elif name == "F":
+                self.set_mode("fullscreen")
+            elif name == "space":
+                self.toggle_enabled()
+            elif name in ("Return", "KP_Enter"):
+                if trial and self.trial_rows and self.trial_rows[self.trial_sel]._app is not None:
+                    self.select_app(self.trial_rows[self.trial_sel]._app)
+                self.open_detail()
+            elif name == "Delete":
+                self.confirm_remove()
+            elif name == "n":
+                self.add_app()
+            elif name == "c":
+                self.do_capture()
+            elif name == "p":
+                self.do_try()
+            elif name == "a":
+                self.do_apply()
+            elif name == "e":
+                self.do_export()
+            elif name == "i":
+                self.do_import()
+            elif name in ("question", "slash") or (name == "question"):
+                self.show_help()
+            elif name == "Tab" or name == "ISO_Left_Tab":
+                self.show_right(True)
+                if self.stack.get_visible_child_name() == "detail":
+                    self.d["name"].grab_focus()
+                else:
+                    self.s_widgets["startup_delay"].grab_focus()
+            else:
+                return False
+            return True
+
+        # ---- scripted runs (tests and screenshots) ----
+        def autorun_start(self):
+            self.script = [s.strip() for s in os.environ["SNAPBOOT_UI_AUTORUN"].split(";") if s.strip()]
+            GLib.idle_add(self.autorun_step)
+            return False
+
+        def autorun_step(self):
+            if not self.script:
+                return False
+            cmd = self.script.pop(0).split()
+            op, args = cmd[0], cmd[1:]
+            delay = 150
+            if op == "wait":
+                delay = int(args[0])
+            elif op == "key":
+                mods = 0
+                for m in args[1:]:
+                    mods |= {"shift": Gdk.ModifierType.SHIFT_MASK, "ctrl": Gdk.ModifierType.CONTROL_MASK, "alt": Gdk.ModifierType.ALT_MASK}[m]
+                if not self.handle_key(args[0], mods):
+                    # Not taken by the window: it goes to the focused field, as GTK would.
+                    f = self.get_focus()
+                    ed = f if isinstance(f, Gtk.Editable) else (f.get_parent() if f is not None else None)
+                    if isinstance(ed, Gtk.Editable) and args[0] in ("Delete", "BackSpace"):
+                        pos = ed.get_position()
+                        if args[0] == "Delete":
+                            ed.delete_text(pos, pos + 1)
+                        elif pos > 0:
+                            ed.delete_text(pos - 1, pos)
+            elif op == "dialog":     # answer the dialog that is open
+                self.answer_dialog(args[0])
+            elif op == "text":       # set a text field of the detail: text name New
+                w = self.d.get(args[0])
+                if w is not None:
+                    w.set_text(" ".join(args[1:]))
+            elif op == "shot":
+                self.screenshot(args[0])
+            elif op == "dump":
+                with open(args[0], "w", encoding="utf-8") as f:
+                    f.write(self.cfg.dump())
+            elif op == "drag":       # drag NAME MONITOR-TEXT DESK  (as the mouse would)
+                self.autodrag(args[0], args[1], int(args[2]), args[3] if len(args) > 3 else "all")
+            elif op == "resize":     # resize NAME DIR DX DY (pixels on the canvas)
+                self.autoresize(args[0], args[1], float(args[2]), float(args[3]))
+            elif op == "welcome":     # welcome capture|empty
+                (self.welcome_capture if args[0] == "capture" else self.welcome_empty)()
+            elif op == "switch":      # switch autostart|bar on|off  (as a click on the first one)
+                sw = self.sys_widgets[args[0]][0][0]
+                if sw.get_sensitive():
+                    sw.emit("state-set", args[1] == "on")
+            elif op == "sysdump":     # page and switch states, as JSON
+                with open(args[0], "w", encoding="utf-8") as f:
+                    json.dump({"page": self.pages.get_visible_child_name(), "status": self.sys,
+                               "switches": {k: [w.get_active() for w, _ in v] for k, v in self.sys_widgets.items()},
+                               "sensitive": {k: [w.get_sensitive() for w, _ in v] for k, v in self.sys_widgets.items()}}, f)
+            elif op == "layoutdump":  # where the controls are, against the window, as JSON lines
+                with open(args[0], "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(self.layout_info()) + "\n")
+            elif op == "click":       # click NAME: a click on the app's card on the canvas
+                cv = self.canvas
+                card = next(h for h in cv.hits if h[4] == "app" and h[5].name == args[0])
+                x, y = card[0] + card[2] / 2, card[1] + card[3] / 2
+                cv.on_click(None, 1, x, y)
+                cv.on_drag_begin(None, x, y)
+                cv.on_drag_end(None, 0, 0)
+            elif op == "select":      # select NAME: change selection without activating
+                a = next(x for x in self.cfg.apps if x.name == args[0])
+                self.listbox.select_row(self.rows[a][0])
+            elif op == "perform":     # perform ACTION: what a toolbar or footer button does
+                self.perform(args[0])
+            elif op == "focus":       # focus FIELD: as a click in a field of the detail
+                self.d[args[0]].grab_focus()
+            elif op == "uidump":      # selection, focus, open dialog and names, as JSON
+                f = self.get_focus()
+                dlg = getattr(self, "remove_dlg", None)
+                with open(args[0], "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"sel": self.sel.name if self.sel else None, "names": self.cfg.names(),
+                                         "field": self.d["name"].get_text(), "panel": self.stack.get_visible_child_name(), "classnote": self.d["classnote"].get_visible(),
+                                         "urlrow": self.d["urlrow"].get_visible(), "urlnote": self.d["urlnote"].get_visible(),
+                                         "pill": self.rows[self.sel][5].get_label() if self.sel in self.rows else None,
+                                         "focus": next((k for k, w in self.d.items() if isinstance(w, Gtk.Widget) and f is not None and (f is w or f.get_parent() is w)), None), "picker": self.picker is not None,
+                                         "editing": isinstance(f, Gtk.Editable) or isinstance(getattr(f, "get_parent", lambda: None)(), Gtk.Editable),
+                                         "dialog": dlg.get_heading() if dlg is not None and hasattr(dlg, "get_heading") else None}) + "\n")
+            elif op == "pick":        # pick [TEXT…]: write TEXT in the picker's search and press Enter
+                self.picker["search"].set_text(" ".join(args))
+                self.picker["lb_apps"].invalidate_filter()
+                self.picker["lb_windows"].invalidate_filter()
+                self.picker_move(0)
+                self.picker_activate()
+            elif op == "picksearch":  # picksearch [TEXT…]: only write it
+                self.picker["search"].set_text(" ".join(args))
+            elif op == "pickkey":     # pickkey Down|Up|Return: keys in the picker's search
+                (self.picker_activate() if args[0] == "Return" else self.picker_move(1 if args[0] == "Down" else -1))
+            elif op == "pickshot":    # screenshot of the picker (a window of its own here)
+                self.screenshot(args[0], self.picker["dlg"].get_root())
+            elif op == "pickcustom":  # the «Custom…» button
+                self.add_custom()
+            elif op == "picktab":     # picktab apps|windows
+                self.picker["stack"].set_visible_child_name(args[0])
+            elif op == "pickdump":    # visible rows of the picker, as JSON lines
+                lb = self.picker_list()
+                sel = lb.get_selected_row()
+                with open(args[0], "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"tab": self.picker["stack"].get_visible_child_name(),
+                                         "rows": [(r._item.get("name") if isinstance(r._item, dict) else r._item_text["name"]) for r in self.picker_visible(lb)],
+                                         "selected": (sel._item.get("name") if isinstance(sel._item, dict) else sel._item_text["name"]) if sel else None}) + "\n")
+            elif op == "autopath":    # autopath FILE: Export… / Import… use FILE instead of asking
+                self.auto_path = args[0]
+            elif op == "exporturls":  # exporturls remove|keep: the checkbox of the export warning
+                self.export_cb.set_active(args[0] == "remove")
+            elif op == "importmap":   # importmap N INDEX|-: choose the monitor for @N (index among ours)
+                dd = self.importer["dd"][args[0]]
+                dd.set_selected(dd.get_model().get_n_items() - 1 if args[1] == "-" else int(args[1]))
+            elif op == "importmode":  # importmode merge|replace
+                self.importer["modes"][args[0]].set_active(True)
+            elif op == "importok":
+                self.importer_accept()
+            elif op == "importcancel":
+                self.close_importer()
+            elif op == "dialogshot":  # screenshot of the alert that is open (a window of its own here)
+                self.screenshot(args[0], self.remove_dlg.get_root())
+            elif op == "importshot":
+                self.screenshot(args[0], self.importer["dlg"].get_root())
+            elif op == "importdump":  # what the Import… dialog shows, as JSON lines
+                I = self.importer
+                with open(args[0], "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(None if I is None else {
+                        "mode": I["mode"], "ok": I["ok"].get_label(), "sensitive": I["ok"].get_sensitive(),
+                        "monitors": {n: dd.get_model().get_string(dd.get_selected()) for n, dd in I["dd"].items()},
+                        "maps": self.importer_maps(),
+                        "rows": [[w.get_label() for w in iter_children(r)] for r in iter_children(I["list"])]}) + "\n")
+            elif op == "trialdump":
+                with open(args[0], "w", encoding="utf-8") as f:
+                    json.dump(self.trial, f)
+            elif op == "quit":
+                self.saved_text = self.cfg.dump()
+                self.get_application().quit()
+                return False
+            GLib.timeout_add(delay, self.autorun_step)
+            return False
+
+        def autodrag(self, name, mon, desk, phase="all"):
+            cv = self.canvas
+            a = next(x for x in self.cfg.apps if x.name == name)
+            card = next(h for h in cv.hits if h[4] == "app" and h[5] is a)
+            x0, y0 = card[0] + card[2] / 2, card[1] + card[3] / 2
+            target = next(h for h in cv.hits if h[4] == "desk" and mon.lower() in h[5][0].lower() and h[5][1] == desk)
+            x1, y1 = target[0] + target[2] / 2, target[1] + target[3] / 2
+            if cv.monitor_at(x0, y0) is None:
+                return
+            if phase in ("all", "hold"):
+                cv.on_drag_begin(None, x0, y0)
+                cv.on_drag_update(None, x1 - x0, y1 - y0)
+            if phase in ("all", "end"):
+                cv.on_drag_end(None, x1 - x0, y1 - y0)
+
+        def autoresize(self, name, d, dx, dy):
+            cv = self.canvas
+            a = next(x for x in self.cfg.apps if x.name == name)
+            hd = next(h for h in cv.hits if h[4] == "handle" and h[5][0] is a and h[5][1] == d)
+            x0, y0 = hd[0] + 6, hd[1] + 6
+            cv.on_drag_begin(None, x0, y0)
+            cv.on_drag_update(None, dx, dy)
+            cv.on_drag_end(None, dx, dy)
+
+        def layout_info(self):
+            """Window size, its minimum width and the box of each control that must stay in sight."""
+            def box(w):
+                if w is None or not w.get_mapped():
+                    return None
+                ok, r = w.compute_bounds(self)
+                if not ok:
+                    return None
+                return [round(r.get_x()), round(r.get_y()), round(r.get_width()), round(r.get_height())]
+            ws = {"switch_" + k: next((sw for sw, _ in v if sw.is_ancestor(self.right_box)), None) for k, v in self.sys_widgets.items()}
+            ws.update({"setting_" + k: w for k, w in self.s_widgets.items()})
+            ws.update({"toolbar": self.toolbar, "hints": self.hints, "left": self.left_box, "canvas": self.canvas, "right": self.right_box,
+                       "fold": self.panel_btn, "status": self.status_lbl, "mon_box": self.mon_box})
+            for i, b in enumerate(iter_children(self.toolbar_flow)):
+                ws["toolbar%d" % i] = b
+            return {"width": self.get_width(), "height": self.get_height(),
+                    "min_width": self.get_child().measure(Gtk.Orientation.HORIZONTAL, -1)[0],
+                    "panel": self.right_open(), "boxes": {k: box(w) for k, w in ws.items()}}
+
+        def answer_dialog(self, resp):
+            # Adw.AlertDialog is not a toplevel window: the open one is kept in remove_dlg.
+            dlg = getattr(self, "remove_dlg", None)
+            if dlg is not None:
+                dlg.emit("response", resp)
+                dlg.force_close()
+                self.remove_dlg = None
+
+        def screenshot(self, path, win=None):
+            win = win or self
+            w, h = win.get_width(), win.get_height()
+            paintable = Gtk.WidgetPaintable.new(win)
+            snap = Gtk.Snapshot()
+            paintable.snapshot(snap, w, h)
+            node = snap.to_node()
+            tex = win.get_native().get_renderer().render_texture(node, None)
+            tex.save_to_png(path)
+
+
+    def iter_children(w):
+        c = w.get_first_child()
+        while c is not None:
+            nxt = c.get_next_sibling()
+            yield c
+            c = nxt
+
+
+    class SnapApp(Adw.Application):
+        def __init__(self):
+            super().__init__(application_id="io.github.frandevel.snapboot", flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+        def do_activate(self):
+            Gtk.Window.set_default_icon_name("snapboot")
+            # Run from the source tree: use its icons (installed copies are found by the theme).
+            src_icons = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "icons")
+            if os.path.isdir(src_icons):
+                Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(src_icons)
+            Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+            prov = Gtk.CssProvider()
+            prov.load_from_string(CSS)
+            Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+            win = Win(self)
+            win.present()
+
+
+def main(argv):
+    if len(argv) > 1 and argv[1] in ("-h", "--help"):
+        print("snapboot-ui: visual configurator for Snapboot (GTK 4 + libadwaita). Usually started with: snapboot ui")
+        return 0
+    if not HAVE_GTK:
+        message = "snapboot-ui needs python-gobject, python-cairo, gtk4 and libadwaita."
+        sys.stderr.write(message + "\n")
+        if shutil.which("notify-send"):
+            subprocess.run(["notify-send", "Snapboot", message], check=False)
+        return 1
+    GLib.set_prgname("snapboot-ui")
+    return SnapApp().run([argv[0]])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
